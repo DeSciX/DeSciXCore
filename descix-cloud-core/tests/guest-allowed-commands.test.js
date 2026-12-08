@@ -23,3 +23,10 @@ test('Powch email verification is NOT guest-allowed (codes are bound to the requ
     }
     assert.ok(!GUEST_ALLOWED_COMMANDS.includes('powch_check_verification_proof'), 'powch_check_verification_proof is deleted');
 });
+
+test('exchange_oauth_for_session is guest-allowed: it is a pre-session door (the OAuth access token is its credential), listed with the device login commands', () => {
+    const i = GUEST_ALLOWED_COMMANDS.indexOf('exchange_oauth_for_session');
+    assert.ok(i >= 0, 'exchange_oauth_for_session must be in the guest allowlist');
+    assert.equal(GUEST_ALLOWED_COMMANDS[i - 1], 'device_check_status', 'in the auth group next to device_check_status');
+    assert.equal(GUEST_ALLOWED_COMMANDS.filter((c) => c === 'exchange_oauth_for_session').length, 1);
+});

@@ -1,6 +1,6 @@
 {
   "name": "@descix/cloud-core",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Shared config bootstrap, Firestore, PubSub, and service manifest for DeSciX platform microservices",
   "repository": {
     "type": "git",
@@ -11,9 +11,12 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
+    "./config-merge": "./src/configMerge.js",
     "./manifest": "./src/manifest/index.js",
     "./naming": "./src/naming/index.js",
-    "./service-bootstrap": "./src/service-bootstrap/index.js"
+    "./secret-path": "./src/secretPath.js",
+    "./service-bootstrap": "./src/service-bootstrap/index.js",
+    "./service-principal": "./src/service-principal/index.js"
   },
   "files": [
     "src",

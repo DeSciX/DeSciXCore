@@ -40,6 +40,7 @@ import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import { createRequire } from 'module';
 import chokidar from 'chokidar';
+import { mergeConfigInto } from './configMerge.js';
 import {
     MESH_TRUST_ANCHORS,
     MESH_TRUST_CONFIG_KEYS,
@@ -174,7 +175,7 @@ const GUEST_ALLOWED_COMMANDS = [
     'claim_transfer_request', 'claim_transfer_confirm',
     'get_wallet_config', 'send_email_verification', 'verify_email_code',
     'reconnect_by_wallet', 'device_request_login',
-    'device_check_status', 'device_validate', 'device_complete', 'get_platform_holdings',
+    'device_check_status', 'exchange_oauth_for_session', 'device_validate', 'device_complete', 'get_platform_holdings',
     'get_market_overview', 'get_user_nfts', 'get_pool_state', 'get_pool_liquidity',
     // submit_transaction is NOT here: Powch 2.2.0 requires an authenticated caller (both measured
     // callers are signed-in flows), and the platform broadcast endpoint must refuse guests at
@@ -797,15 +798,7 @@ class CloudConfig {
     }
 
     _mergeConfig(config) {
-        const { boolean_keys } = configSchema;
-        for (const [key, value] of Object.entries(config)) {
-            if (key.startsWith('_')) continue;
-            if (this[key] === undefined || this[key] === null) {
-                this[key] = boolean_keys.keys.includes(key) && typeof value === 'string'
-                    ? value === 'true'
-                    : value;
-            }
-        }
+        mergeConfigInto(this, config, configSchema.boolean_keys.keys);
     }
 
     /**
