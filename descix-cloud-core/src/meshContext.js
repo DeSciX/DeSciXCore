@@ -23,6 +23,7 @@
 
 import crypto from 'crypto';
 import { randomUUID } from 'crypto';
+import { APP_ID_RE, APP_ID_MAX } from './naming/index.js';
 
 /**
  * Typed field list of the canonical signed `_descix` envelope. This is THE
@@ -40,7 +41,38 @@ export const MESH_CTX_FIELDS = Object.freeze([
     'timestamp',     // number — ms epoch (retained from the legacy envelope)
     'signedAt',      // number — ms epoch, authoritative replay clock
     'nonce',         // string — uuid, dedupe hook for future hardening
+    'write_window',  // { id, scope, expires_at } | null — the open write window the gate admitted this call under
 ]);
+
+/**
+ * The shape of `write_window`, the platform gate's verdict ferried to a service (the way `entitlements`
+ * ferries the app-entry verdict). Present only when a connector write was admitted under an open window;
+ * null on every call that did not come through one (CLI, PWA, reads). A service that wants approval on its
+ * own sensitive commands requires it present and for its app; it verifies no signature.
+ *   id          non-empty string — the window id
+ *   scope       'platform' | 'app:<app_id>'
+ *   expires_at  positive integer — ms epoch, when the window closes
+ */
+export const WRITE_WINDOW_FIELDS = Object.freeze(['id', 'scope', 'expires_at']);
+
+/** The platform scope of a write window. */
+export const WRITE_WINDOW_PLATFORM_SCOPE = 'platform';
+
+/** The scope of a write window over one app: `app:<app_id>`. The id obeys the one registry app-id rule (naming). */
+export function appWriteWindowScope(appId) {
+    if (typeof appId !== 'string' || appId.length > APP_ID_MAX || !APP_ID_RE.test(appId)) {
+        throw new MeshContextError(`appWriteWindowScope: ${JSON.stringify(appId)} is not a registry app id`, 'MESH_CTX_BAD_WRITE_WINDOW');
+    }
+    return `app:${appId}`;
+}
+
+/** TRUE when `scope` is 'platform' or `app:<app_id>` with a registry-shaped app id. */
+export function isWriteWindowScope(scope) {
+    if (scope === WRITE_WINDOW_PLATFORM_SCOPE) return true;
+    if (typeof scope !== 'string' || !scope.startsWith('app:')) return false;
+    const appId = scope.slice(4);
+    return appId.length <= APP_ID_MAX && APP_ID_RE.test(appId);
+}
 
 /** Header names carrying the signature alongside the body-borne `_descix` bag. */
 export const MESH_CTX_HEADERS = Object.freeze({
@@ -140,13 +172,29 @@ function normalizeUser(user) {
 }
 
 /**
+ * Canonical `write_window`: null when absent; otherwise exactly WRITE_WINDOW_FIELDS. A malformed window
+ * throws — a verdict that cannot be read is never ferried as an approval, and never silently dropped.
+ */
+function normalizeWriteWindow(window) {
+    if (window === undefined || window === null) return null;
+    const bad = (why) => new MeshContextError(`Invalid write_window: ${why} (got ${JSON.stringify(window)})`, 'MESH_CTX_BAD_WRITE_WINDOW');
+    if (typeof window !== 'object' || Array.isArray(window)) throw bad('must be an object { id, scope, expires_at }');
+    const extra = Object.keys(window).filter((k) => !WRITE_WINDOW_FIELDS.includes(k));
+    if (extra.length) throw bad(`unknown field(s) ${extra.join(', ')}`);
+    if (typeof window.id !== 'string' || !window.id) throw bad('id must be a non-empty string');
+    if (!isWriteWindowScope(window.scope)) throw bad("scope must be 'platform' or 'app:<app_id>' with a registry app id");
+    if (!Number.isSafeInteger(window.expires_at) || window.expires_at <= 0) throw bad('expires_at must be a positive integer (ms epoch)');
+    return { id: window.id, scope: window.scope, expires_at: window.expires_at };
+}
+
+/**
  * Return the full canonical envelope from a partial. Fills every MESH_CTX_FIELDS
  * key; drops anything not in the contract. This is the single normalizer both
  * the producer (Core) and consumers ferry — no other module may re-enumerate
  * the field list by hand.
  *
  * @param {object} partial
- * @returns {{user, entitlements, serviceId, timestamp, signedAt, nonce}}
+ * @returns {{user, entitlements, serviceId, timestamp, signedAt, nonce, write_window}}
  */
 export function normalizeMeshContext(partial = {}) {
     const now = Date.now();
@@ -157,6 +205,7 @@ export function normalizeMeshContext(partial = {}) {
         timestamp: typeof partial.timestamp === 'number' ? partial.timestamp : now,
         signedAt: typeof partial.signedAt === 'number' ? partial.signedAt : now,
         nonce: typeof partial.nonce === 'string' && partial.nonce ? partial.nonce : randomUUID(),
+        write_window: normalizeWriteWindow(partial.write_window),
     };
 }
 
@@ -170,6 +219,10 @@ export function normalizeMeshContext(partial = {}) {
  */
 export function serializeMeshContext(bag) {
     const normalized = normalizeMeshContext(bag);
+    // An absent window is not signed. A bag with no window serializes exactly as it did before the field
+    // existed, so a signer and a verifier on different cloud-core versions still agree on every call that
+    // carries none; only a call that carries a window needs both ends on this version.
+    if (normalized.write_window === null) delete normalized.write_window;
     return JSON.stringify(normalized, canonicalReplacer(normalized));
 }
 
@@ -281,7 +334,9 @@ export function verifyMeshContext(bag, signature, { publicKeyPem, keyId, present
         verifier.end();
         ok = verifier.verify(publicKeyPem, signature, 'base64');
     } catch (err) {
-        return { valid: false, reason: `Signature verification error: ${err.message}`, code: 'MESH_CTX_VERIFY_ERROR' };
+        // a bag the contract refuses (a malformed write_window) keeps its own code, never the generic one
+        const code = err instanceof MeshContextError ? err.code : 'MESH_CTX_VERIFY_ERROR';
+        return { valid: false, reason: `Signature verification error: ${err.message}`, code };
     }
     if (!ok) return { valid: false, reason: 'Invalid mesh context signature', code: 'MESH_CTX_INVALID' };
     return { valid: true };
@@ -382,8 +437,48 @@ export function createMeshApiGate(posture, { logger = console } = {}) {
     };
 }
 
+/**
+ * THE accessor an app service uses to require an open write window for ITS app. Reads `_descix.write_window`
+ * from a request whose mesh context was VERIFIED (req.meshContextVerified, stamped by the mesh gate), and
+ * checks it is a window over this app that has not expired. Throws a MeshContextError otherwise; an app
+ * never hand-rolls this check, and never reads the field from an unverified bag.
+ *
+ * Needs this cloud-core version on the VERIFYING side: an older verifier does not sign the field, so it
+ * accepts a forged write_window. A service that calls this accessor is on the version that does.
+ *
+ * Codes: MESH_CTX_UNVERIFIED (no verified context), WRITE_WINDOW_REQUIRED (none on the call),
+ * WRITE_WINDOW_SCOPE (a window for another scope), WRITE_WINDOW_EXPIRED.
+ *
+ * @param {import('express').Request} req - a request that passed the mesh gate
+ * @param {string} appId - the app this service is registered for
+ * @param {{now?: number}} [opts]
+ * @returns {{id: string, scope: string, expires_at: number}} the window
+ */
+export function requireWriteWindow(req, appId, { now = Date.now() } = {}) {
+    const scope = appWriteWindowScope(appId);
+    if (req?.meshContextVerified !== true) {
+        throw new MeshContextError('requireWriteWindow: the mesh context of this request is not verified, so its write_window cannot be trusted', 'MESH_CTX_UNVERIFIED');
+    }
+    const window = normalizeWriteWindow(req.body?._descix?.write_window);
+    if (!window) {
+        throw new MeshContextError(`requireWriteWindow: this call carries no write window; '${scope}' needs one`, 'WRITE_WINDOW_REQUIRED');
+    }
+    if (window.scope !== scope) {
+        throw new MeshContextError(`requireWriteWindow: the window is for '${window.scope}', not '${scope}'`, 'WRITE_WINDOW_SCOPE');
+    }
+    if (window.expires_at <= now) {
+        throw new MeshContextError(`requireWriteWindow: the write window ${window.id} expired at ${new Date(window.expires_at).toISOString()}`, 'WRITE_WINDOW_EXPIRED');
+    }
+    return window;
+}
+
 export default {
     MESH_CTX_FIELDS,
+    WRITE_WINDOW_FIELDS,
+    WRITE_WINDOW_PLATFORM_SCOPE,
+    appWriteWindowScope,
+    isWriteWindowScope,
+    requireWriteWindow,
     MESH_CTX_HEADERS,
     DEFAULT_MAX_SKEW_MS,
     MeshContextError,

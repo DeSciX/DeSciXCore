@@ -1,6 +1,6 @@
 {
   "name": "@descix/cloud-core",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Shared config bootstrap, Firestore, PubSub, and service manifest for DeSciX platform microservices",
   "repository": {
     "type": "git",

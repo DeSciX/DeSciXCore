@@ -16,6 +16,79 @@ import fs from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
 
+// ─── Command entry key table ─────────────────────────────────────────────────
+
+/**
+ * THE typed key table of a manifest command entry: every key the platform reads from one, with the type
+ * each obeys. The one owner. validateManifest checks every entry against it, buildManifestFromHandlers
+ * builds an entry only from it, and Cloud's registration builder (buildExternalCommandEntry) reads the
+ * keys it lists; a key a consumer starts reading joins this table first. The conformance test is driven
+ * off it and fails when the builder carries a key the table lacks.
+ *
+ *   type 'string' | 'boolean' | 'object' | 'string[]' | { oneOf: [...] }   a wrong type is refused loudly
+ *   meta true: a service's per-command meta (commandMeta) may set the key through metaOverlay
+ */
+export const MANIFEST_COMMAND_KEY_TABLE = Object.freeze({
+    description:         Object.freeze({ type: 'string', meta: true }),    // what the command does (required, non-empty)
+    guestAllowed:        Object.freeze({ type: 'boolean' }),               // callable without a session
+    visibility:          Object.freeze({ type: Object.freeze({ oneOf: Object.freeze(['public', 'admin']) }) }),
+    inputSchema:         Object.freeze({ type: 'object', meta: true }),    // JSON-schema of the params
+    mcp:                 Object.freeze({ type: 'boolean', meta: true }),   // advertised as an MCP tool
+    mutating:            Object.freeze({ type: 'boolean', meta: true }),   // only an explicit false is read-only
+    ownerOperable:       Object.freeze({ type: 'boolean', meta: true }),   // the app's owner may run it through a connector inside a write window; valid only on a mutating command
+    requiredPermissions: Object.freeze({ type: 'string[]' }),              // permissions the platform gate checks
+    serviceAccountOnly:  Object.freeze({ type: 'boolean' }),               // OIDC service-account callers only
+    handler:             Object.freeze({ type: 'string' }),                // the service's handler name
+    isProxy:             Object.freeze({ type: 'boolean' }),               // registration default true
+});
+
+/** Every key a command entry may carry, from the table. */
+export const MANIFEST_COMMAND_KEYS = Object.freeze(Object.keys(MANIFEST_COMMAND_KEY_TABLE));
+
+/** The keys of MANIFEST_COMMAND_KEYS whose value must be a boolean. */
+export const MANIFEST_COMMAND_BOOLEAN_KEYS = Object.freeze(
+    MANIFEST_COMMAND_KEYS.filter((k) => MANIFEST_COMMAND_KEY_TABLE[k].type === 'boolean'));
+
+/** The keys a service's per-command meta (metaOverlay) may set. */
+export const MANIFEST_COMMAND_META_KEYS = Object.freeze(
+    MANIFEST_COMMAND_KEYS.filter((k) => MANIFEST_COMMAND_KEY_TABLE[k].meta === true));
+
+function keyTypeError(command, key, value) {
+    const { type } = MANIFEST_COMMAND_KEY_TABLE[key];
+    const got = JSON.stringify(value);
+    const bad = (want) => `command '${command}': ${key} must be ${want}, got ${got}`;
+    if (type === 'string') return typeof value === 'string' ? null : bad('a string');
+    if (type === 'boolean') return typeof value === 'boolean' ? null : bad('a boolean');
+    if (type === 'object') return value && typeof value === 'object' && !Array.isArray(value) ? null : bad('an object');
+    if (type === 'string[]') return Array.isArray(value) && value.every((v) => typeof v === 'string') ? null : bad('an array of strings');
+    return type.oneOf.includes(value) ? null : bad(`one of ${type.oneOf.join(', ')}`);
+}
+
+/**
+ * Every problem with one command entry, each naming the command: a key of the table with a value of the
+ * wrong type (a boolean key given "false" is refused, never coerced), and ownerOperable: true on a command
+ * declared mutating:false (read-only), because a read needs no write window and the flag would opt a
+ * read-only command into the connector write path. Keys outside the table are not this function's concern.
+ * @param {string} command
+ * @param {Object} entry
+ * @returns {string[]}
+ */
+export function manifestCommandErrors(command, entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return [`command '${command}': the entry must be an object, got ${JSON.stringify(entry)}`];
+    }
+    const errors = [];
+    for (const key of MANIFEST_COMMAND_KEYS) {
+        if (entry[key] === undefined) continue;
+        const error = keyTypeError(command, key, entry[key]);
+        if (error) errors.push(error);
+    }
+    if (entry.ownerOperable === true && entry.mutating === false) {
+        errors.push(`command '${command}': ownerOperable is valid only on a mutating command, but it is declared mutating:false (read-only)`);
+    }
+    return errors;
+}
+
 // ─── JSDoc Parsing ───────────────────────────────────────────────────────────
 
 /**
@@ -129,7 +202,7 @@ function escapeRegExp(str) {
  *        platform administrators are admitted, else 'public'. Discovery (tell_me_how) hides
  *        'admin' commands from non-admins. Derived by the service from its permission owner;
  *        a value outside the two is refused.
- * @param {Object} [config.metaOverlay] — { command: { description, inputSchema, mcp, mutating } }
+ * @param {Object} [config.metaOverlay] — { command: { description, inputSchema, mcp, mutating, ownerOperable } }
  *        per-command meta (from handler commandMeta exports). Authoritative over JSDoc.
  * @returns {Promise<Object>} — standard manifest object
  */
@@ -214,13 +287,23 @@ export async function buildManifestFromHandlers(config) {
                 entry.inputSchema = { type: 'object', properties };
             }
 
-            // meta wins over JSDoc where a command self-describes.
+            // meta wins over JSDoc where a command self-describes. Only the table's meta keys may be set; an
+            // empty description or inputSchema leaves the JSDoc value (classification-only meta).
             const meta = metaOverlay[cmd];
             if (meta) {
-                if (meta.description) entry.description = meta.description;
-                if (meta.inputSchema) entry.inputSchema = meta.inputSchema;
-                if (typeof meta.mcp === 'boolean') entry.mcp = meta.mcp;
-                if (typeof meta.mutating === 'boolean') entry.mutating = meta.mutating;
+                const unknown = Object.keys(meta).filter((k) => !MANIFEST_COMMAND_META_KEYS.includes(k));
+                if (unknown.length) {
+                    throw new Error(`buildManifestFromHandlers(${name}): command '${cmd}' meta carries ${unknown.join(', ')}; a command meta may set ${MANIFEST_COMMAND_META_KEYS.join(', ')}`);
+                }
+                for (const key of MANIFEST_COMMAND_META_KEYS) {
+                    if (meta[key] === undefined) continue;
+                    if ((key === 'description' || key === 'inputSchema') && !meta[key]) continue;
+                    entry[key] = meta[key];
+                }
+            }
+            const entryErrors = manifestCommandErrors(cmd, entry);
+            if (entryErrors.length) {
+                throw new Error(`buildManifestFromHandlers(${name}): ${entryErrors.join('; ')}`);
             }
 
             commands[cmd] = entry;
@@ -332,6 +415,7 @@ export function resolveServiceRuntime(manifest) {
  * Rules:
  *   - service.name is required
  *   - Every command must have a non-empty description
+ *   - every key of MANIFEST_COMMAND_KEY_TABLE has its declared type; ownerOperable only on a mutating command
  *   - service.runtime, when declared, uses only the SERVICE_RUNTIME_* vocabulary
  *
  * service.domain is NOT checked here. A service does not declare its own domain — the platform
@@ -354,7 +438,11 @@ export function validateManifest(manifest) {
 
     let missingDescriptions = 0;
     for (const [cmd, config] of Object.entries(commands)) {
-        if (!config.description || config.description.trim() === '') {
+        const entryErrors = manifestCommandErrors(cmd, config);
+        errors.push(...entryErrors);
+        if (entryErrors.some((e) => e.includes('the entry must be an object'))) continue;
+        // a non-string description is reported by its type error above, not counted as missing
+        if (!config.description || (typeof config.description === 'string' && config.description.trim() === '')) {
             missingDescriptions++;
             // Don't list every one — just count
         }

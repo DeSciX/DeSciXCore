@@ -30,6 +30,11 @@ export { mergeConfigInto, mergeConfigLayers } from './configMerge.js';
 
 export {
     MESH_CTX_FIELDS,
+    WRITE_WINDOW_FIELDS,
+    WRITE_WINDOW_PLATFORM_SCOPE,
+    appWriteWindowScope,
+    isWriteWindowScope,
+    requireWriteWindow,
     MESH_CTX_HEADERS,
     DEFAULT_MAX_SKEW_MS,
     MeshContextError,
