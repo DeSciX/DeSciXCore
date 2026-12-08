@@ -49,6 +49,24 @@ That three-call shape is the contract: construct, await, then read. `getCloudCon
 Source modules: `config.js`, `firestore.js`, `meshContext.js`, `meshApi.js`, `pubsub.js`,
 `serviceManifest.js`, `processUtils.js`, `storageUtils.js`.
 
+## Calling the platform as your service
+
+`@descix/cloud-core/service-principal` exports `createServicePrincipalClient({ coreApiUrl })`. Its
+`invoke(command, params)` POSTs `{ command, params }` to `coreApiUrl` (the env's apifront URL, e.g.
+`https://descix.net/apifront`, which services carry as `CORE_API_URL`) with only the service's own
+Google ID token, minted for exactly that URL; it resolves with the reply's `message`. `coreApiUrl`
+comes from platform config, never from request input: https only (http also for `localhost` and
+`127.0.0.1`), no user name or password, and already in normalized form. A refusal rejects with
+`ServicePrincipalCallError` (`code`, `message`, `httpStatus`), a redirect with
+`SERVICE_PRINCIPAL_REDIRECT_REFUSED` (never followed); no reply rejects with
+`ServicePrincipalTransportError` (`SERVICE_PRINCIPAL_TRANSPORT_FAILED`, or `SERVICE_PRINCIPAL_CALL_TIMEOUT`
+after `SERVICE_PRINCIPAL_CALL_TIMEOUT_MS`, 30000, or the client's own `timeoutMs`), naming the origin;
+a host with no service identity rejects with `ServicePrincipalConfigError` code
+`SERVICE_IDENTITY_UNAVAILABLE`, and `params` carrying `user_id`, `access_token` or `service_account`
+with `SERVICE_PRINCIPAL_PARAM_REFUSED`; neither sends anything. `createServiceBootstrap().register()` sends `register_service` through the same client. The
+platform admits an app's own service account for the eight app-record commands on its own app: the
+worked example is in the `@descix/app-sdk` README, "Records your hosted service owns".
+
 ## Mesh services verify, or do not boot
 
 A service's `/api` is where the platform proxies mesh commands, and it is publicly reachable.

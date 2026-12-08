@@ -26,6 +26,8 @@ export {
     LOCAL_ONLY_CONFIG_KEYS,
 } from './config.js';
 
+export { mergeConfigInto, mergeConfigLayers } from './configMerge.js';
+
 export {
     MESH_CTX_FIELDS,
     MESH_CTX_HEADERS,
@@ -90,6 +92,14 @@ export {
     FieldValue,
     Timestamp,
     UserSession,
+    UserSessionShapeError,
+    UserSessionStoreError,
+    SESSION_ONLY_PROVIDERS,
+    USER_SESSION_KIND,
+    appEpochOf,
+    USER_SESSION_FIELDS,
+    normalizeUserSession,
+    hashSessionToken,
     UserOauthSession,
     AuthProvider,
     OAuth2Provider,

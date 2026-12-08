@@ -114,6 +114,56 @@ export function composeAppId(community_id, short_name) {
 const USER_APP_TAIL_MAX = 256; // Firestore doc-id budget is 1500 bytes; `{community}-` + tail stays well under.
 
 /**
+ * The one owner of "is this string safe as a Firestore doc-id fragment": no '/', no whitespace, not '.'/'..',
+ * bounded length. Returns null when safe, else `{ kind, reason }`.
+ */
+function docIdFragmentFault(value) {
+    if (value.includes('/')) return { kind: 'slash', reason: "'/' is not allowed in a Firestore doc id." };
+    if (/\s/.test(value)) return { kind: 'space', reason: 'whitespace is not allowed.' };
+    if (value === '.' || value === '..') return { kind: 'dots', reason: "'.' and '..' are reserved doc ids." };
+    if (value.length > USER_APP_TAIL_MAX) return { kind: 'length', reason: `exceeds ${USER_APP_TAIL_MAX} chars (got ${value.length}).` };
+    return null;
+}
+
+// A registry app id (Products/{app_id}), case-SENSITIVE and never normalized: letters, digits, '_' and the
+// reserved '-' separator, starting with a letter or digit. It covers every id the platform composes: a community
+// id ([a-z0-9]{1,7}), a sub-app id `{community}-{short}`, the underscore ids of hosted services
+// (`descix_ssgpod`), and a per-member user app id `{community}-{uid}` whose passkey uid is base64url-like
+// (UPPERCASE, '-', '_'). Nothing that is ambiguous or not a safe doc id passes: whitespace, control characters,
+// '/', '.', '#', zero-width and non-ASCII characters.
+//
+// KNOWN CLASS THIS REFUSES: a user app of an EMAIL-KEYED legacy user (composeUserAppId keeps the uid verbatim,
+// and the normalized-email fallback carries '@' and '.', e.g. `daita-alex@example.org`). Such an id is a legal
+// Firestore doc id and composeUserAppId produces it, so it can exist in principle; it is refused here by
+// design of the rule and surfaces as APP_ID_INVALID, never silently. Widening is one change to this regex.
+export const APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+// The longest id composeUserAppId can compose: a community id (<= 7) + '-' + a uid tail (<= USER_APP_TAIL_MAX).
+// The real passkey shape is far shorter (a community id + '-' + a 27-character user id = 35).
+export const APP_ID_MAX = 7 + 1 + USER_APP_TAIL_MAX;
+
+/**
+ * Validate an app_id a caller presents as a REGISTRY id: callers pass the registry's canonical id (the
+ * Products doc id, exactly as stored: ids are case-sensitive), never a free-typed or case-folded one; this
+ * refuses anything else rather than normalizing it. The id stays opaque to routing (see the header): this checks only its shape.
+ *
+ * @param {unknown} app_id
+ * @returns {string}
+ * @throws with an actionable message
+ */
+export function assertValidAppId(app_id) {
+    if (typeof app_id !== 'string' || app_id.length === 0) {
+        throw new Error('app_id must be a non-empty string');
+    }
+    if (app_id.length > APP_ID_MAX) {
+        throw new Error(`Invalid app_id: exceeds ${APP_ID_MAX} chars (got ${app_id.length}).`);
+    }
+    if (!APP_ID_RE.test(app_id)) {
+        throw new Error(`Invalid app_id '${JSON.stringify(app_id).slice(1, -1)}': a registry app id is letters, digits, '_' and '-', starting with a letter or digit.`);
+    }
+    return app_id;
+}
+
+/**
  * Compose the canonical, self-scoping app_id for a MEMBER's own per-community app (doc home):
  *   {community_id}-{uid}
  * where `uid` is the caller's canonical attribution id (User.canonicalAttributionId(user) —
@@ -140,17 +190,9 @@ export function composeUserAppId(community_id, uid) {
     if (!uid || typeof uid !== 'string') {
         throw new Error('uid (canonical attribution id) is required to compose a user app_id');
     }
-    if (uid.includes('/')) {
-        throw new Error(`Invalid uid '${uid}': '/' is not allowed in a Firestore doc id.`);
-    }
-    if (/\s/.test(uid)) {
-        throw new Error(`Invalid uid '${uid}': whitespace is not allowed.`);
-    }
-    if (uid === '.' || uid === '..') {
-        throw new Error(`Invalid uid '${uid}': '.' and '..' are reserved doc ids.`);
-    }
-    if (uid.length > USER_APP_TAIL_MAX) {
-        throw new Error(`Invalid uid: exceeds ${USER_APP_TAIL_MAX} chars (got ${uid.length}).`);
+    const fault = docIdFragmentFault(uid);
+    if (fault) {
+        throw new Error(`Invalid uid${fault.kind === 'length' ? '' : ` '${uid}'`}: ${fault.reason}`);
     }
     // community prefix is normalized (it IS a token-derived id); the uid tail is preserved verbatim.
     return `${community_id.toLowerCase()}-${uid}`;

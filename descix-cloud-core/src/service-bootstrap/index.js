@@ -33,7 +33,6 @@
  * config key — never by a missing value, an unset env var, or a caught error.
  */
 
-import { GoogleAuth } from 'google-auth-library';
 import {
     computeManifestHash,
     computeManifestObjectHash,
@@ -41,6 +40,7 @@ import {
 } from '../manifest/index.js';
 import { resolveServiceDomain } from '../naming/index.js';
 import { MESH_API_PATH } from '../meshApi.js';
+import { createServicePrincipalClient, mintServiceIdentityHeaders } from '../service-principal/index.js';
 
 /**
  * The reserved path segment the mesh self-test POSTs to. It is deliberately NOT a manifest
@@ -51,6 +51,13 @@ export const MESH_SELF_TEST_COMMAND = '__mesh_self_test__';
 
 /** Upper bound on the self-call. A listener that does not answer in time is a refusal, not a pass. */
 export const MESH_SELF_TEST_TIMEOUT_MS = 5000;
+
+/**
+ * The time budget of the register_service call, request to last byte. Larger than the record-call
+ * default (SERVICE_PRINCIPAL_CALL_TIMEOUT_MS) because the platform vectorizes a changed manifest's
+ * commands inline before it answers.
+ */
+export const SERVICE_REGISTER_TIMEOUT_MS = 180000;
 
 /**
  * THE MESH SELF-TEST. Call this service's own mesh endpoint UNSIGNED and require the mesh guard's
@@ -114,56 +121,9 @@ export async function assertMeshGuardActive({ meshSelfUrl, name, timeoutMs = MES
     );
 }
 
-/**
- * Mint an `Authorization: Bearer <id_token>` header for `audienceUrl` from Application Default
- * Credentials. On Cloud Run this mints for the runtime service account off the metadata server
- * with zero setup. Under local developer ADC (user credentials) ID-token minting is unsupported
- * without impersonation and this REJECTS — callers surface that as a named registration failure.
- *
- * The audience MUST be the exact URL the token authorizes, not a wildcard or an origin.
- *
- * @param {string} audienceUrl
- * @returns {Promise<{Authorization: string}>} PLAIN-OBJECT headers, safe to spread.
- * @throws when ADC cannot mint, or when the minted headers carry no Authorization value.
- */
-export async function mintServiceIdentityHeaders(audienceUrl) {
-    const client = await new GoogleAuth().getIdTokenClient(audienceUrl);
-    return { Authorization: authorizationFrom(await client.getRequestHeaders()) };
-}
-
-/**
- * Read the Authorization value out of whatever shape google-auth-library handed back.
- *
- * This is the guard, extracted so it can be TESTED. google-auth-library v10 changed
- * `getRequestHeaders()` to return a WHATWG `Headers` INSTANCE where v9 returned a plain object.
- * A `Headers` instance has no enumerable own properties, so `Object.assign({}, minted)` copies
- * NOTHING — a service once POSTed with no Authorization header at all while logging success,
- * across five deployed revisions. That is the failure this function exists to prevent, and a
- * guard that is never exercised is not a guard.
- *
- * Read by SHAPE (does it have a `get` method?), never by version number, and never by assuming a
- * plain object. Refuse an unusable result rather than returning a header bag that silently
- * authenticates nothing.
- *
- * @param {Headers|Object} minted — the value returned by `client.getRequestHeaders()`
- * @returns {string} the Authorization header value
- * @throws {Error} when no Authorization value can be read, naming the shape that was seen
- */
-export function authorizationFrom(minted) {
-    const authorization = typeof minted?.get === 'function'
-        ? minted.get('authorization')
-        : (minted?.Authorization || minted?.authorization);
-    if (!authorization) {
-        const shape = typeof minted?.get === 'function'
-            ? 'a Headers instance'
-            : `a ${minted === null ? 'null' : typeof minted}`;
-        throw new Error(
-            `minted identity headers carried no Authorization value (saw ${shape}; ` +
-            'google-auth-library shape change?)'
-        );
-    }
-    return authorization;
-}
+// The outbound service identity (the minter, its header reader, and the client that carries it) has ONE
+// owner, ../service-principal. They are re-exported here because this subpath published them first.
+export { mintServiceIdentityHeaders, authorizationFrom } from '../service-principal/index.js';
 
 /**
  * Render the door's reply as text a human can act on.
@@ -214,6 +174,8 @@ function describeRegisterReply(body) {
  *                                         endpoint and registers only if the mesh guard answers 401
  *                                         (assertMeshGuardActive). There is no flag to skip it.
  * @param {number} [options.meshSelfTestTimeoutMs=MESH_SELF_TEST_TIMEOUT_MS] Bound on the self-call.
+ * @param {number} [options.registerTimeoutMs=SERVICE_REGISTER_TIMEOUT_MS] Budget of the register_service
+ *                                         call; a positive integer of milliseconds.
  * @param {string} [options.siteDomain]    The env-owned SITE_DOMAIN (e.g. 'dev.descix.net'). Used
  *                                         ONLY to NAME the derived domain — the authoritative
  *                                         derivation happens at registration, in the platform. When
@@ -237,6 +199,7 @@ export function createServiceBootstrap(options = {}) {
         siteDomain = null,
         meshSelfUrl = null,
         meshSelfTestTimeoutMs = MESH_SELF_TEST_TIMEOUT_MS,
+        registerTimeoutMs = SERVICE_REGISTER_TIMEOUT_MS,
         fetchImpl = fetch,
         identityHeaderProvider = mintServiceIdentityHeaders,
         logger = console,
@@ -282,6 +245,12 @@ export function createServiceBootstrap(options = {}) {
             `— it is the apifront endpoint this service registers against and the OIDC audience the ` +
             `identity token is minted for. Set it in defaults-config-{env}.json, or set ` +
             `\`${selfRegisterConfigKey}\` to false. Refusing to fall back to any hardcoded URL.`
+        );
+    }
+
+    if (!Number.isSafeInteger(registerTimeoutMs) || registerTimeoutMs <= 0) {
+        throw new Error(
+            `[service-bootstrap] \`registerTimeoutMs\` must be a positive integer of milliseconds; got ${JSON.stringify(registerTimeoutMs)}.`
         );
     }
 
@@ -355,33 +324,16 @@ export function createServiceBootstrap(options = {}) {
             // try, so a refusal is settled `failed` on /health and logged, never swallowed.
             await assertMeshGuardActive({ meshSelfUrl, name, timeoutMs: meshSelfTestTimeoutMs });
 
-            const headers = { 'Content-Type': 'application/json' };
-            Object.assign(headers, await identityHeaderProvider(coreApiUrl));
-
-            const response = await fetchImpl(coreApiUrl, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ command: 'register_service', params: { manifest } }),
+            // The one outbound path (../service-principal): the token is minted for coreApiUrl and the
+            // command is POSTed to coreApiUrl, exactly as an app's own record calls are.
+            const client = createServicePrincipalClient({
+                coreApiUrl, fetchImpl, identityHeaderProvider, timeoutMs: registerTimeoutMs,
             });
-
-            let body;
-            try {
-                body = await response.json();
-            } catch (parseErr) {
-                throw new Error(
-                    `register_service returned a non-JSON response (HTTP ${response.status}): ${parseErr.message}`
-                );
-            }
-
-            if (body?.status !== 'OK') {
-                throw new Error(
-                    body?.message || `register_service failed (HTTP ${response.status})`
-                );
-            }
+            const message = await client.invoke('register_service', { manifest });
 
             logger.log(
                 `[service-bootstrap] ${name} v${version}: registration OK — ` +
-                `${describeRegisterReply(body)}`
+                `${describeRegisterReply({ message })}`
             );
             return settle('ok');
         } catch (err) {
