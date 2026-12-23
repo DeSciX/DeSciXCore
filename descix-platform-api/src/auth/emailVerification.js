@@ -2,7 +2,7 @@
  * @descix/platform-api - Email Verification Auth
  *
  * Email-based verification code flow shared between Cloud and Powch microservices.
- * Generates codes, stores hashed values in Firestore, sends via Gmail.
+ * Generates codes, stores hashed values in Firestore, sends via the platform mail owner (email/index.js sendEmail, Amazon SES).
  *
  * Config values loaded at call time via getCloudConfig() from @descix/cloud-core.
  *
@@ -25,7 +25,7 @@ import {
     LoginStatus,
     getCloudConfig,
 } from '@descix/cloud-core';
-import { sendVerificationEmail, normalizeEmail } from '../email/index.js';
+import { sendVerificationEmail, normalizeEmail, isValidEmail, normalizeMailConfig } from '../email/index.js';
 import { EmailIdentityRefusal, EmailIdentityError } from '../models/index.js';
 
 const EMAIL_CODE_EXPIRY_MINUTES = 15;
@@ -41,6 +41,8 @@ export const EmailVerificationRefusal = Object.freeze({
     EXPIRED: 'VERIFICATION_EXPIRED',
     ATTEMPTS_EXHAUSTED: 'VERIFICATION_ATTEMPTS_EXHAUSTED',
     INVALID: 'VERIFICATION_INVALID',
+    /** Mail is not configured on this server; the detail is logged server-side, never returned. */
+    MAIL_UNAVAILABLE: 'EMAIL_SENDING_UNAVAILABLE',
     /** The record was requested by another account (or by none, when an account verifies). */
     NOT_YOURS: EmailIdentityRefusal.VERIFICATION_NOT_YOURS,
     /** The record pre-dates the account binding (no uid field): request a new code. */
@@ -146,16 +148,20 @@ export async function sendEmailVerification(params) {
     const utils = getCloudConfig();
     const { email } = params;
     const uid = requesterUid(params.uid);
-    const normalized = normalizeEmail(email);
-    if (!normalized || !normalized.includes('@')) {
+    // The one address rule (email/index.js mailboxAddress), BEFORE any code record is written.
+    if (!isValidEmail(email)) {
         return networkResponse(NetworkStatus.ERROR, LoginStatus.AUTH_FAILED, 'Valid email address is required.');
     }
-    if (!utils.DESCIX_ROUTER_COMMUNITY_MANAGER) {
-        return networkResponse(
-            NetworkStatus.ERROR,
-            LoginStatus.AUTH_FAILED,
-            'Email sending is not configured on the server (missing DESCIX_ROUTER_COMMUNITY_MANAGER).'
-        );
+    const normalized = normalizeEmail(email);
+    if (!normalized) {
+        return networkResponse(NetworkStatus.ERROR, LoginStatus.AUTH_FAILED, 'Valid email address is required.');
+    }
+    // Mail must be configured BEFORE a code record is written (the one mail config check, email/config.js).
+    try {
+        normalizeMailConfig(utils);
+    } catch (err) {
+        console.error(`[emailVerification] mail is not configured: ${err.message}`);
+        return verificationRefusal(EmailVerificationRefusal.MAIL_UNAVAILABLE, 'Email sending is temporarily unavailable. Please try again later.');
     }
 
     const sinkPath = localVerificationCodeSink(utils);

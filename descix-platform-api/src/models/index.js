@@ -19,6 +19,7 @@ import {
     FirestoreDocumentPath,
     Purchase,
     AuthProvider,
+    SESSION_ONLY_PROVIDERS,
     FieldValue,
     Timestamp,
     ProductTypes,
@@ -631,7 +632,7 @@ export class User {
         id, email = null, user_info = null,
         wallet_address = null, signature = null,
         roles = new Map(),
-        total_rep = 0, total_ref_generic = 0, total_dip = 0, claimed_promotions = [],
+        total_rep = 0, total_ref_generic = 0, claimed_promotions = [],
         accumulated_ref_commission = 0, accumulated_rep_commission = 0, accumulated_dip_commission = 0,
         provider_links = null,
         base_folder_id = null,
@@ -654,7 +655,6 @@ export class User {
         this.roles = roles instanceof Map ? roles : new Map(Object.entries(roles || {}));
         this.total_rep = total_rep;
         this.total_ref_generic = total_ref_generic;
-        this.total_dip = total_dip;
         this.claimed_promotions = claimed_promotions || [];
         this.accumulated_ref_commission = accumulated_ref_commission;
         this.accumulated_rep_commission = accumulated_rep_commission;
@@ -694,7 +694,6 @@ export class User {
         if (!copy.claimed_promotions) copy.claimed_promotions = [];
         if (copy.total_rep === undefined) copy.total_rep = 0;
         if (copy.total_ref_generic === undefined) copy.total_ref_generic = 0;
-        if (copy.total_dip === undefined) copy.total_dip = 0;
         if (copy.accumulated_ref_commission === undefined) copy.accumulated_ref_commission = 0;
         if (copy.accumulated_rep_commission === undefined) copy.accumulated_rep_commission = 0;
         if (copy.accumulated_dip_commission === undefined) copy.accumulated_dip_commission = 0;
@@ -742,7 +741,6 @@ export class User {
             rolesMap,
             user_doc.total_rep || 0,
             user_doc.total_ref_generic || 0,
-            user_doc.total_dip || 0,
             user_doc.claimed_promotions || [],
             user_doc.accumulated_ref_commission || 0,
             user_doc.accumulated_rep_commission || 0,
@@ -791,7 +789,6 @@ export class User {
             ad_campaigns: {},
             total_rep: 0,
             total_ref_generic: 0,
-            total_dip: 0,
             claimed_promotions: [],
             accumulated_ref_commission: 0,
             accumulated_rep_commission: 0,
@@ -1087,7 +1084,6 @@ export class User {
             if (user.ad_campaigns === undefined) updates.ad_campaigns = {};
             if (user.total_rep === undefined) updates.total_rep = 0;
             if (user.total_ref_generic === undefined) updates.total_ref_generic = 0;
-            if (user.total_dip === undefined) updates.total_dip = 0;
             if (user.claimed_promotions === undefined) updates.claimed_promotions = [];
             if (user.accumulated_ref_commission === undefined) updates.accumulated_ref_commission = 0;
             if (user.accumulated_rep_commission === undefined) updates.accumulated_rep_commission = 0;
@@ -1179,6 +1175,9 @@ export class User {
     }
 
     async linkProvider(providerType, providerId, providerData = {}) {
+        if (SESSION_ONLY_PROVIDERS.includes(providerType)) {
+            throw new Error(`linkProvider: '${providerType}' is a session provider, not a sign-in method an account can link`);
+        }
         if (!providerType || !providerId) {
             console.error('linkProvider: providerType and providerId are required');
             return false;
@@ -1257,74 +1256,6 @@ export class User {
         }
         const userId = `google_${google_sub}`;
         return await User.from_firestore(userId);
-    }
-
-    async addApiSignature(name, walletAddress, signature, options = {}) {
-        const signatureId = crypto.randomUUID();
-        const signatureRecord = {
-            id: signatureId,
-            name: name || 'Unnamed Client',
-            wallet_address: walletAddress,
-            signature: signature,
-            created_at: new Date().toISOString(),
-            last_used: null,
-            permissions: options.permissions || { read: true, write: false, admin: false },
-            communities: options.communities || []
-        };
-
-        this.api_signatures.push(signatureRecord);
-
-        const db = new CacheFirestore();
-        const signatureKey = crypto.createHash('sha256').update(signature).digest('hex').substring(0, 32);
-        await db.put_doc(FirestoreCollections.SIGNATURE_INDEX(), signatureKey, {
-            user_id: this.id,
-            signature_id: signatureId,
-            wallet_address: walletAddress,
-            created_at: Timestamp.now()
-        });
-
-        await this.to_firestore();
-        return signatureRecord;
-    }
-
-    async revokeApiSignature(signatureId) {
-        const sigIndex = this.api_signatures.findIndex(s => s.id === signatureId);
-        if (sigIndex === -1) {
-            console.warn(`revokeApiSignature: Signature ${signatureId} not found`);
-            return false;
-        }
-
-        const sig = this.api_signatures[sigIndex];
-
-        const db = new CacheFirestore();
-        const signatureKey = crypto.createHash('sha256').update(sig.signature).digest('hex').substring(0, 32);
-        await db.delete_doc(FirestoreCollections.SIGNATURE_INDEX(), signatureKey);
-
-        this.api_signatures.splice(sigIndex, 1);
-        await this.to_firestore();
-
-        return true;
-    }
-
-    static async findBySignature(signature) {
-        if (!signature) return null;
-
-        const db = new CacheFirestore();
-        const signatureKey = crypto.createHash('sha256').update(signature).digest('hex').substring(0, 32);
-        const indexEntry = await db.get_doc(FirestoreCollections.SIGNATURE_INDEX(), signatureKey);
-
-        if (!indexEntry || !indexEntry.user_id) return null;
-
-        const user = await User.from_firestore(indexEntry.user_id);
-        if (!user) return null;
-
-        const signatureRecord = user.api_signatures.find(s => s.id === indexEntry.signature_id);
-        if (!signatureRecord) return null;
-
-        signatureRecord.last_used = new Date().toISOString();
-        await user.to_firestore();
-
-        return { user, signatureRecord };
     }
 
     listApiSignatures() {
@@ -1618,9 +1549,6 @@ export class User {
 
     async incrementRep(amount) {
         return await this.db.update_doc_field(FirestoreCollections.USERS(), this.id, 'total_rep', FieldValue.increment(amount));
-    }
-    async incrementDip(amount) {
-        return await this.db.update_doc_field(FirestoreCollections.USERS(), this.id, 'total_dip', FieldValue.increment(amount));
     }
     async incrementRefGeneric(amount) {
         return await this.db.update_doc_field(FirestoreCollections.USERS(), this.id, 'total_ref_generic', FieldValue.increment(amount));

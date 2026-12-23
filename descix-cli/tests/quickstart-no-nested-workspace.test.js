@@ -38,6 +38,7 @@
  *     and no account state is touched.
  *   RUN BY: `npm test` in descix-cli (node --test "tests/*.test.js"). Nothing else runs it.
  */
+import { setCredentialBlock } from '../lib/wallet-environment.js';
 import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -69,13 +70,15 @@ const PARENT_WS = (root) => JSON.stringify({
 
 // Shape-only, disposable. Not a credential: no real address, no real signature, never leaves
 // this directory, and no network call is made with it.
-const FIXTURE_WALLET = JSON.stringify({
+// The login in a wallet is per origin: the fixture holds one for the origin this test runs the CLI against.
+const FIXTURE_WALLET = JSON.stringify(setCredentialBlock({
   walletAddress: '0x' + 'a'.repeat(40),
   signature: 'fixture-not-a-credential',
+}, 'https://127.0.0.1:9', {
   userId: 'fixture-disposable',
   sessionToken: 'fixture-not-a-credential',
   expiresAt: '2099-01-01T00:00:00.000Z'
-}, null, 2);
+}), null, 2);
 
 /**
  * Spawn the REAL CLI binary in a subdirectory. `withParentWorkspace` decides whether there is a

@@ -56,7 +56,8 @@ descix quickstart
 - (default, no flag needed): Device login — opens a browser for Powch authentication
 - `--wallet`: Direct wallet signature authentication (advanced, not yet implemented)
 - `-u, --url <url>`: API URL override
-- `--no-oauth`: Skip the OAuth long-lived token leg (wallet-signature login only)
+- `--no-oauth`: Skip the OAuth login leg (refused unless `--accept-no-renewal` is also given: the session then cannot renew)
+- `--accept-no-renewal`: With `--no-oauth`: acknowledge that the session cannot renew and a new `descix login` is needed when it ends
 - `--scope <scope>`: OAuth scope to request (default: `mcp:read mcp:tools mcp:write mcp:admin`)
 
 **Example:**
@@ -157,7 +158,7 @@ descix kb corpus sync -a myapp -k General
 
 **Provide the developer credential (gitignored / secret — never checked in):**
 1. Copy `dev-overrides.example.json` → `dev-overrides.json` (this file is `.gitignore`d).
-2. Fill in `DEVELOPER_WALLET_ADDRESS` + `DEVELOPER_SIGNATURE` — your own values from `.descix/wallet.json` (the durable `signature`, not the expiring session token).
+2. Fill in `DEVELOPER_WALLET_ADDRESS` + `DEVELOPER_SIGNATURE` with your wallet address and durable signature. `.descix/wallet.json` carries them per environment (`credentials[<origin>].walletAddress` / `.signature`) only for a login that was issued a signature; a NEW login carries none, because the platform no longer issues one, so a new developer signature is not available from the wallet file. Per-app service accounts are the replacement and are not available yet.
 3. In prod these come from a **secret**, never a checked-in file. They must NOT live in `defaults-config.json` (the signature is a credential).
 
 The scaffold reads them via `utils.DEVELOPER_WALLET_ADDRESS` / `utils.DEVELOPER_SIGNATURE` and HARD-FAILS (no fallback) if absent.

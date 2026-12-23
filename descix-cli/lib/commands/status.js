@@ -133,17 +133,10 @@ export async function runStatus(options = {}) {
   if (isAuth) {
     console.log(`Status:         ${chalk.green('Authenticated')}`);
     
-    // Try to get wallet address from stored credentials if available
-    if (workspaceRoot) {
-      try {
-        const { WalletFileManager } = await import('../wallet-file.js');
-        const walletData = await WalletFileManager.loadFromWorkspace(workspaceRoot);
-        if (walletData && walletData.walletAddress) {
-          console.log(`Wallet:         ${chalk.green(walletData.walletAddress)}`);
-        }
-      } catch (e) {
-        // Ignore wallet load error
-      }
+    // The wallet address of THIS origin's login (each origin's login carries its own identity)
+    const walletAddress = apiClient.credentials?.walletAddress;
+    if (walletAddress) {
+      console.log(`Wallet:         ${chalk.green(walletAddress)}`);
     }
   } else {
     console.log(`Status:         ${chalk.yellow('Not Authenticated')}`);

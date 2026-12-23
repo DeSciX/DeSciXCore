@@ -141,6 +141,33 @@ export const APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 // The real passkey shape is far shorter (a community id + '-' + a 27-character user id = 35).
 export const APP_ID_MAX = 7 + 1 + USER_APP_TAIL_MAX;
 
+/** The platform scope of a write window. */
+export const WRITE_WINDOW_PLATFORM_SCOPE = 'platform';
+
+/** The prefix of an app scope of a write window: `app:<app_id>`. */
+export const WRITE_WINDOW_APP_SCOPE_PREFIX = 'app:';
+
+/**
+ * THE rule for what a write window's scope is, and the only place it is written: 'platform', or `app:<app_id>` with a
+ * registry app id (APP_ID_RE, APP_ID_MAX; case-sensitive, so `app:descix_ssgpod` and `app:daita-AbC_9` are scopes).
+ * The mesh `write_window` field, the challenge text a person signs (@descix/platform-api/challenge) and the platform's
+ * request check all ask this, so a scope one of them accepts is a scope all of them accept.
+ *
+ * @param {unknown} scope
+ * @returns {{ kind: 'platform', appId: null } | { kind: 'app', appId: string } | null} null when it is not a scope
+ */
+export function parseWriteWindowScope(scope) {
+    if (scope === WRITE_WINDOW_PLATFORM_SCOPE) return { kind: 'platform', appId: null };
+    if (typeof scope !== 'string' || !scope.startsWith(WRITE_WINDOW_APP_SCOPE_PREFIX)) return null;
+    const appId = scope.slice(WRITE_WINDOW_APP_SCOPE_PREFIX.length);
+    return appId.length <= APP_ID_MAX && APP_ID_RE.test(appId) ? { kind: 'app', appId } : null;
+}
+
+/** TRUE when `scope` is a write-window scope (parseWriteWindowScope). */
+export function isWriteWindowScope(scope) {
+    return parseWriteWindowScope(scope) !== null;
+}
+
 /**
  * Validate an app_id a caller presents as a REGISTRY id: callers pass the registry's canonical id (the
  * Products doc id, exactly as stored: ids are case-sensitive), never a free-typed or case-folded one; this

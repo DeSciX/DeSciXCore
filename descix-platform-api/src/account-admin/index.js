@@ -19,8 +19,9 @@
  */
 import crypto from 'node:crypto';
 import {
-    normalizeOperatorEmailRule,
-    operatorEmailAllowed,
+    normalizeOperatorAccountRule,
+    operatorAccountVerdict,
+    OneTimeListGuard,
     operatorEmailRulePrefixes,
     assertOperatorTarget,
     OperatorGuardError,
@@ -126,6 +127,9 @@ function walletNotMeasured(reading, walletMaterial) {
  * dev|demo|prod, the booted cloud-core config is not that env or names no database for it, or the target is
  * not the database the env's own defaults-config-<env>.json names (bootedEnvDatabaseId; ACCOUNT_TARGET_INVALID),
  * or the rule is missing/invalid (ACCOUNT_RULE_INVALID). The expected database is never caller-supplied.
+ * The rule is THE operator account rule (normalizeOperatorAccountRule): the email rule, or a reviewed one-time
+ * list selected by name, `{ oneTimeList: '<name>' }` (removed after the 2026-11 cleanup run), under which merge
+ * and its rollback refuse.
  *
  * @param {{
  *   userOwner: typeof import('../models/index.js').userAccountOwner,
@@ -135,7 +139,7 @@ function walletNotMeasured(reading, walletMaterial) {
  *   walletValueReader: (address: string) => Promise<{ measured: true, holdsValue: boolean, summary: string, scope: string, details?: object }>,
  *   env: 'dev'|'demo'|'prod',
  *   target: { projectId: string, databaseId: string, secretName: string },
- *   rule: { localPart: string, plusAddressing: boolean, domains: string[] },
+ *   rule: { localPart: string, plusAddressing: boolean, domains: string[] } | { oneTimeList: string },
  *   now?: () => number,
  * }} args
  */
@@ -153,12 +157,12 @@ export function createAccountAdmin(args = {}) {
         names.add(o.name);
     }
     if (typeof walletValueReader !== 'function') throw new Error('createAccountAdmin: walletValueReader (address) => { measured, holdsValue, summary, scope } is required');
-    let normalizedRule;
+    let accountRule;
     let measured;
     try {
         measured = bootedEnvDatabaseId(env);
         assertOperatorTarget({ env, target, expectedDatabaseId: measured.databaseId });
-        normalizedRule = normalizeOperatorEmailRule(rule);
+        accountRule = normalizeOperatorAccountRule(rule, { env });
     } catch (e) {
         if (!(e instanceof OperatorGuardError)) throw e;
         const code = e.code === OperatorGuardRefusal.RULE_INVALID ? R.ACCOUNT_RULE_INVALID : R.ACCOUNT_TARGET_INVALID;
@@ -202,19 +206,53 @@ export function createAccountAdmin(args = {}) {
 
     // ------------------------------------------------------------------ the rule and the accounts
 
-    const inRule = (view) => (view.verifiedEmail
-        ? operatorEmailAllowed(normalizedRule, view.verifiedEmail)
-        : view.emailKeyed && operatorEmailAllowed(normalizedRule, view.accountId));
+    const listRule = accountRule.kind === 'oneTimeList';
+    const verdictOf = (view) => operatorAccountVerdict(accountRule, view);
+    /** The instance's rule as it shows it: the normalized email rule, or the one-time list's name and window. */
+    const shownRule = listRule ? Object.freeze({ oneTimeList: accountRule.name, window: accountRule.window }) : accountRule.email;
+
+    /** The refusal of a rule verdict: a listed account failing a list guard has its own code, the guard in details. */
+    function refuseVerdict(view, role, v) {
+        const listGuard = listRule && v.guard !== OneTimeListGuard.NOT_LISTED;
+        return refuse(listGuard ? R.ACCOUNT_ONE_TIME_LIST_GUARD : R.ACCOUNT_NOT_IN_RULE, `account ${view.accountId} (${role}): ${v.detail}; nothing was written`, listGuard ? { details: { guard: v.guard } } : undefined);
+    }
 
     /** The account's view, refused unless it exists and the rule names it (the refusal never prints its address). */
     async function accountInRule(accountId, role = 'account') {
         if (typeof accountId !== 'string' || !accountId.trim()) throw refuse(R.ACCOUNT_NOT_FOUND, `an ${role} id is required; nothing was read`);
         const view = await userOwner.account(accountId.trim());
         if (!view.exists) throw refuse(R.ACCOUNT_NOT_FOUND, `no account ${accountId} (${role}); nothing was written`);
-        if (!inRule(view)) {
-            throw refuse(R.ACCOUNT_NOT_IN_RULE, `account ${view.accountId} (${role}): ${view.verifiedEmail ? 'its verified email is not one the operator email rule names' : 'it has no verified email the operator email rule names'}; nothing was written`);
-        }
+        const v = verdictOf(view);
+        if (v) throw refuseVerdict(view, role, v);
         return view;
+    }
+
+    /**
+     * The listing rows of `views` (each an account the rule names), by id. `duplicatesOf` links the accounts that
+     * share one email; an account with no email has none.
+     */
+    function listedRows(views) {
+        const byEmail = new Map();
+        for (const v of views) if (v.email) byEmail.set(v.email, [...(byEmail.get(v.email) ?? []), v.accountId]);
+        return new Map(views.map((v) => [v.accountId, {
+            accountId: v.accountId,
+            email: v.email,
+            createdAt: v.createdAt,
+            providers: v.providers,
+            hasPasskeyCredential: v.hasPasskeyCredential,
+            hasPasskeyKey: v.hasPasskeyKey,
+            walletAddress: v.walletAddress,
+            emailKeyed: v.emailKeyed,
+            migratedTo: v.migratedTo,
+            roles: v.roles,
+            duplicatesOf: (v.email ? byEmail.get(v.email) ?? [] : []).filter((id) => id !== v.accountId),
+            ...(v.stampMalformed ? { stampMalformed: true } : {}),
+        }]));
+    }
+
+    /** Merge and its rollback are not offered under the one-time list rule (it names accounts to delete). */
+    function refuseMergeUnderList(act) {
+        if (listRule) throw refuse(R.ACCOUNT_RULE_INVALID, `${act} is refused under the one-time list rule '${accountRule.name}': it names accounts to delete only. Nothing was read or written.`);
     }
 
     const storeUser = (view) => Object.freeze({ user_id: view.accountId, verified_email: view.verifiedEmail, wallet_address: view.walletAddress });
@@ -472,32 +510,48 @@ export function createAccountAdmin(args = {}) {
     return Object.freeze({
         env,
         target: boundTarget,
-        rule: normalizedRule,
+        rule: shownRule,
 
         /**
          * Read-only. Every account the rule names: by its verified_email, or (a legacy record with no
-         * verified_email) by its email-shaped document id, flagged emailKeyed.
+         * verified_email) by its email-shaped document id, flagged emailKeyed. Under the one-time list: one row
+         * per listed id, in list order; a row that passes every guard is the usual row with `refused: null`, a row
+         * that fails one is { accountId, refused: { code, guard?, detail } } (ACCOUNT_NOT_FOUND for a missing USERS
+         * doc, a malformed stamp's code, or ACCOUNT_ONE_TIME_LIST_GUARD with the guard).
          */
         async listAccounts() {
             await assertStoreTargets();
-            const views = await userOwner.accountsByEmailPrefixes(operatorEmailRulePrefixes(normalizedRule));
-            const named = views.filter((v) => v.exists && inRule(v));
-            const byEmail = new Map();
-            for (const v of named) byEmail.set(v.email, [...(byEmail.get(v.email) ?? []), v.accountId]);
-            return named.map((v) => ({
-                accountId: v.accountId,
-                email: v.email,
-                createdAt: v.createdAt,
-                providers: v.providers,
-                hasPasskeyCredential: v.hasPasskeyCredential,
-                hasPasskeyKey: v.hasPasskeyKey,
-                walletAddress: v.walletAddress,
-                emailKeyed: v.emailKeyed,
-                migratedTo: v.migratedTo,
-                roles: v.roles,
-                duplicatesOf: (byEmail.get(v.email) ?? []).filter((id) => id !== v.accountId),
-                ...(v.stampMalformed ? { stampMalformed: true } : {}),
-            }));
+            if (listRule) {
+                const rows = [];
+                const passed = [];
+                for (const { accountId } of accountRule.accounts) {
+                    let view;
+                    try {
+                        view = await userOwner.account(accountId);
+                    } catch (e) {
+                        if (!(e instanceof AccountAdminError) || e.code === R.ACCOUNT_STORE_READ_FAILED) throw e;
+                        rows.push({ accountId, refused: { code: e.code, detail: e.message } });
+                        continue;
+                    }
+                    if (!view.exists) {
+                        rows.push({ accountId, refused: { code: R.ACCOUNT_NOT_FOUND, detail: 'no USERS doc' } });
+                        continue;
+                    }
+                    const v = verdictOf(view);
+                    if (v) {
+                        rows.push({ accountId, refused: { code: R.ACCOUNT_ONE_TIME_LIST_GUARD, guard: v.guard, detail: v.detail } });
+                        continue;
+                    }
+                    passed.push(view);
+                    rows.push(view);
+                }
+                const shown = listedRows(passed);
+                return rows.map((r) => (r.refused ? r : { ...shown.get(r.accountId), refused: null }));
+            }
+            const views = await userOwner.accountsByEmailPrefixes(operatorEmailRulePrefixes(accountRule.email));
+            const named = views.filter((v) => v.exists && !verdictOf(v));
+            const shown = listedRows(named);
+            return named.map((v) => shown.get(v.accountId));
         },
 
         /**
@@ -741,6 +795,7 @@ export function createAccountAdmin(args = {}) {
          * @param {{ fromAccountId: string, intoAccountId: string }} args
          */
         async planMerge({ fromAccountId, intoAccountId } = {}) {
+            refuseMergeUnderList('planMerge');
             await assertStoreTargets();
             if (typeof fromAccountId === 'string' && fromAccountId.trim() && fromAccountId.trim() === intoAccountId?.trim?.()) {
                 throw refuse(R.ACCOUNT_MERGE_SAME_RECORD, `${fromAccountId} cannot be merged into itself; nothing was read`);
@@ -759,6 +814,7 @@ export function createAccountAdmin(args = {}) {
          * @param {{ planId: string, confirmFromAccountId: string, confirmIntoAccountId: string, receipt: { save: Function } }} args
          */
         async commitMerge({ planId, confirmFromAccountId, confirmIntoAccountId, receipt } = {}) {
+            refuseMergeUnderList('commitMerge');
             await assertStoreTargets();
             const p = takePlan(planId, 'merge');
             requireReceiptKeeper(receipt);
@@ -838,6 +894,7 @@ export function createAccountAdmin(args = {}) {
          * @param {{ receipt: Object, confirmFromAccountId: string, confirmIntoAccountId: string }} args
          */
         async rollbackMerge({ receipt, confirmFromAccountId, confirmIntoAccountId } = {}) {
+            refuseMergeUnderList('rollbackMerge');
             await assertStoreTargets();
             const r = receipt;
             if (!r || r.kind !== 'merge' || !Array.isArray(r.moves) || typeof r.fromAccountId !== 'string' || typeof r.intoAccountId !== 'string' || typeof r.planHash !== 'string'

@@ -101,7 +101,7 @@ The repo's `env.app`, written by `descix app init` (run from the repo root), `de
 ## CLI Workflow
 
 ```bash
-# 1. Create microservice scaffold
+# 1. Create microservice scaffold (the scaffold is written; see the note below on the developer credential)
 descix microservice init
 
 # 2. Implement your commands in commandHandlers/
@@ -112,6 +112,15 @@ descix microservice register -r SERVICE_README_myapp.md
 # 4. Sync KB
 descix kb corpus sync -c <community> -a <app>
 ```
+
+**Developer credential.** `descix microservice init` writes the scaffold, then tries to put the developer's
+`OWNER_WALLET_ADDRESS`, `OWNER_SIGNATURE` and `OWNER_USER_ID` into `microservice/dev-overrides.json`. A login made with
+this CLI carries no wallet signature, so with a new login that step cannot be done: the command says the scaffold was
+written WITHOUT a developer credential and exits 1. A developer credential cannot be issued from a new login; per-app
+service accounts are its replacement and are not available yet. Do not present `microservice init` as complete, and do
+not tell the user to re-run it or to use `--force`: the scaffold is already there. A credential the developer already holds
+goes into `dev-overrides.json` by hand under those three keys.
+
 
 **What registration is, and is not.** It publishes your `manifest.json` — the command list —
 and vectorizes the README you pass with `-r`, so `tell_me_how` can discover your tools.

@@ -59,11 +59,15 @@ Best for platform admins or agencies managing multiple communities.
 
 ## Core Commands
 
-- `descix login`: Authenticate with the platform.
+- `descix login`: Authenticate with the platform (browser device login; stores an OAuth login that renews your session without a browser). A workspace keeps one login per environment: `descix login --env prod` adds PROD next to DEV, and a command uses only the login of the environment it targets. After upgrading from a CLI older than 6.0, run `descix login --env <env>` once per environment: 6.0 never adopts an older CLI's login, and an older CLI cannot read a 6.0 wallet (it answers "Authentication required"). Never run an older CLI's `descix login` or `descix logout` against a 6.0 wallet (login rewrites the file and wipes every environment's login without revoking; logout deletes the whole file and revokes nothing), stop older long-running processes (stdio MCP servers) when you upgrade, and do not share one `.descix/wallet.json` between 6.x and older CLIs, symlinks included.
+- `descix reconnect`: Renew the session now from that OAuth login.
+- `descix logout`: Revoke the OAuth login of the current environment and remove that environment's credentials only.
 - `descix status`: View your current environment status and workspace mode.
 - `descix init`: Initialize workspace for DeSciX app development (Git-aware) — writes `.descix/workspace.json`.
 - `descix app init`: Create (when it does not exist yet) and initialize an app — the one path to an app. See [Creating an App](#creating-an-app).
 - `descix site init` / `descix site upload`: Scaffold an app's site, then build and deploy it. See [Deploying a Site](#deploying-a-site).
+- `descix app set-invite-only <true|false> -a <app_id>`: Make an app invite-only (only app admins and the emails granted access may enter; its pages stay public), or not.
+- `descix app access grant|revoke|list|me -a <app_id>`: Grant or revoke an email's access to an app (`grant --email <addr> [--resend]` sends one invite email on an invite-only app; a refused or failed email is reported on stderr and the grant stands, exit 0), list the grants (`--json`), or read your own access (`me`). `descix app invite` on an invite-only app is refused `409 APP_INVITE_ONLY`. Details: `agent-assets/reference/app-creation.md`.
 - `descix app sync-assets`: Sync local assets (`system_instructions.md`, `app_description.md`, `icon.png`) to the platform.
 - `descix drive pull` / `descix drive push`: Drive content authoring — pull from Drive to local markdown, push staging back to Drive.
 - `descix kb`: Manage Knowledge Bases (`list`, `create`, `delete`, and `corpus sync`).

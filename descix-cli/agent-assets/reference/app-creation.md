@@ -320,6 +320,40 @@ descix kb corpus sync -a <app_id>      # chunk + sync the manifest's sources to 
 descix site upload -a <app_id>         # deploy the static site
 ```
 
+### Who May Enter: Invite-Only Apps and Access Grants
+
+```bash
+descix app set-invite-only true -a <app_id>                  # only app admins and granted emails may enter
+descix app access grant  -a <app_id> --email <addr> [--resend]
+descix app access revoke -a <app_id> (--email <addr> | --grant-id <id>)
+descix app access list   -a <app_id> [--json]               # the fields the backend returns, one row per grant
+descix app access me     -a <app_id> [--json]               # your own may_enter, invite_only, admin, ...
+```
+
+- `set-invite-only` takes exactly `true` or `false`; any other value is refused before anything is sent.
+  On an invite-only app the app's pages stay public; installing it and reaching its records, knowledge
+  base, private media and hosted-service commands are refused `403 APP_NOT_INVITED` unless the caller
+  is an app admin or holds a grant.
+- `grant`, `revoke` and `list` are for app admins (platform admin, community owner or manager, app
+  owner, app group admin). A grant is `pending` until a signed-in user whose verified email matches
+  next uses the app; it is then `active`. `grant` sends one invite email when the grant becomes
+  pending, on an invite-only app only; `--resend` sends it again. If the email is refused (a rate
+  limit, `INVITE_EMAIL_RATE_LIMITED`) or fails, the grant still stands: the reason is printed on
+  stderr and the exit code is 0. A recorded grant never exits non-zero.
+- `list` shows how each grant was made (`via`): `email`, or `invite_link` for a member who joined by
+  redeeming an invite link. A link grant's `grant_id` is `invite:` and 64 hex characters, its `email`
+  is `-`: a link grant shows no email, and no grant shows who made the link.
+  `list` prints the fields the backend returns. `revoke` names the grant by exactly one of `--email` (an email grant) or
+  `--grant-id` (any grant, as `list` shows it); both or neither is refused before anything is sent.
+- These verbs need a backend with app-level invites. On an older backend `access me` is refused
+  `COMMAND_NOT_FOUND`, `set-invite-only` and `grant --resend` are refused `INVALID_PARAMS` (unknown
+  parameter), and grant, revoke and list are for the app owner only.
+- `descix app invite` (invite links) on an invite-only app is refused `409 APP_INVITE_ONLY`, and the
+  CLI prints the server's message unchanged; invite by email with `descix app access grant` instead.
+- Server refusals pass through with their code: `403 APP_NOT_INVITED` / `PERMISSION_DENIED`,
+  `404 APP_NOT_FOUND` / `OWNER_GRANT_NOT_FOUND`, `409 APP_INVITE_ONLY`, `503 ADMIN_ROLE_UNDETERMINED` /
+  `APP_ACCESS_READ_FAILED`.
+
 ---
 
 ## 9. Summary of Verbs

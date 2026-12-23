@@ -180,10 +180,32 @@ test('(b) a resumer leaves another resumer\'s kind in place (the Powch offer on 
   assert.deepEqual(offers, ['egpt-0123']);
 });
 
+// ── write-window: the /approve page's intent, driven off the exported kind table ───────────────
+
+test('(f) every pending-intent kind carries exactly one payload field, and write-window is a kind that carries windowId', () => {
+  assert.equal(K.WRITE_WINDOW, 'write-window');
+  assert.deepEqual(Object.keys(PI.PENDING_INTENT_PAYLOAD_FIELDS).sort(), Object.values(K).sort(), 'the field table and the kind table agree');
+  for (const kind of Object.values(K)) {
+    const field = PI.PENDING_INTENT_PAYLOAD_FIELDS[kind];
+    const intent = PI.capture({ kind, payload: { [field]: 'v-1' } });
+    assert.deepEqual(intent.payload, { [field]: 'v-1' }, kind);
+    assert.equal(PI.consume().kind, kind);
+  }
+  assert.equal(PI.PENDING_INTENT_PAYLOAD_FIELDS[K.WRITE_WINDOW], 'windowId');
+  assert.throws(() => PI.capture({ kind: K.WRITE_WINDOW, payload: { window_id: 'w' } }), /payload.windowId/);
+});
+
+test('(f) the shell has no resume handler for a write-window: the /approve page consumes it, so sign-in leaves it in place', async () => {
+  PI.capture({ kind: K.WRITE_WINDOW, payload: { windowId: 'win-1' } });
+  assert.equal(await PI.createIntentResumer(SHELL_INTENT_HANDLERS)(), null);
+  assert.equal(PI.peek()?.kind, K.WRITE_WINDOW);
+  assert.equal(sent.length, 0, 'nothing left the browser');
+});
+
 // ── (c) unknown kind ───────────────────────────────────────────────────────────────────────────
 
 test('(c) capture refuses an unknown kind, and a payload field the kind does not carry', () => {
-  assert.throws(() => PI.capture({ kind: 'oauth-callback', payload: { code: 'x' } }), /unknown kind "oauth-callback"; the kinds are device-login, mcp-connect, powch-offer/);
+  assert.throws(() => PI.capture({ kind: 'oauth-callback', payload: { code: 'x' } }), /unknown kind "oauth-callback"; the kinds are device-login, mcp-connect, powch-offer, write-window/);
   assert.throws(() => PI.capture({ kind: K.DEVICE_LOGIN, payload: { userCode: 'A', device_code: 'secret' } }), /carries payload.userCode only; refused device_code/);
   assert.throws(() => PI.capture({ kind: K.DEVICE_LOGIN, payload: {} }), /needs payload.userCode/);
   assert.equal(session.getItem(PI.PENDING_INTENT_STORAGE_KEY), null, 'nothing was stored');

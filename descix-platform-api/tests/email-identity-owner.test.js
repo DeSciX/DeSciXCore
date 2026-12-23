@@ -4,7 +4,7 @@
  *   - sendEmailVerification / verifyEmailCode / assertEmailVerifiedFor (auth/emailVerification.js)
  *   - User.assertEmailFreeFor / User.commitTosAndConnect / User.findByEmail (models/index.js)
  *
- * Firestore is an in-memory fake standing in for CacheFirestore; the Gmail transport is mocked.
+ * Firestore is an in-memory fake standing in for CacheFirestore; the SES transport is mocked.
  * Nothing leaves the process.
  *
  * Run (from descix-platform-api/): node --test --experimental-test-module-mocks tests/email-identity-owner.test.js
@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { MAIL_FIXTURE_CONFIG, sesNamedExports, readable } from './helpers/ses-fake.js';
 
 const real = await import('@descix/cloud-core');
 
@@ -39,26 +40,14 @@ class FakeCacheFirestore {
     }
 }
 
-mock.module('googleapis', {
-    namedExports: {
-        google: {
-            auth: { JWT: class { constructor(opts) { this.opts = opts; } } },
-            gmail: () => ({ users: { messages: { send: async ({ requestBody }) => {
-                sent.push(Buffer.from(requestBody.raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-                return { data: { id: `fixture-msg-${sent.length}` } }; // Gmail's answer carries the message id
-            } } } })
-        }
-    }
-});
+mock.module('@aws-sdk/client-sesv2', { namedExports: sesNamedExports(sent) });
 
 mock.module('@descix/cloud-core', {
     namedExports: {
         ...real,
         CacheFirestore: FakeCacheFirestore,
         getCloudConfig: () => ({
-            DESCIX_ROUTER_COMMUNITY_MANAGER: 'router@fixture.invalid',
-            GMAIL_SENDER_EMAIL: 'reply@fixture.invalid',
-            GOOGLE_APPLICATION_CREDENTIALS: { client_email: 'sa@fixture.invalid', private_key: 'fixture' },
+            ...MAIL_FIXTURE_CONFIG,
             DESCIX_ADMIN_GROUP: null
         })
     }
@@ -80,9 +69,9 @@ const MALLORY = 'cred_mallory';
 const EMAIL = 'alice@example.org';
 const inMinutes = (m) => Timestamp.fromDate(new Date(Date.now() + m * 60 * 1000));
 
-/** The code the fake Gmail transport carried in the last message. */
+/** The code the fake SES transport carried in the last message. */
 function lastCode() {
-    const m = sent.at(-1)?.match(/\b(\d{6})\b/);
+    const m = readable(sent.at(-1) ?? '').match(/\b(\d{6})\b/);
     assert.ok(m, 'no 6-digit code in the last sent message');
     return m[1];
 }
@@ -230,4 +219,21 @@ test('one normaliser: models/index.js consumes the email module\'s normalizeEmai
     const src = readFileSync(path.join(here, '../src/models/index.js'), 'utf8');
     assert.equal(/function\s+normalizeEmail\s*\(/.test(src), false, 'models/index.js must not define its own normalizeEmail');
     assert.match(src, /import \{ normalizeEmail \} from '\.\.\/email\/index\.js';/);
+});
+
+// --- the address rule runs before any code record is written ----------------------------------------
+
+test('sendEmailVerification refuses a header-smuggling address BEFORE writing a code record, and sends nothing', async () => {
+    for (const bad of ['Ann <alice@example.org>', 'alice@example.org, mallory@evil.invalid', 'alice@example.org\r\nBcc: m@evil.invalid', 'alice@example']) {
+        const r = await ev.sendEmailVerification({ email: bad, uid: ALICE });
+        assert.equal(r.status, 'ERROR', JSON.stringify(r));
+        assert.equal(EV().size, 0, `no code record for ${JSON.stringify(bad)}`);
+        assert.equal(sent.length, 0);
+    }
+});
+
+test('negative control: a padded, mixed-case address is still verified (trim + normalize as before)', async () => {
+    await ev.sendEmailVerification({ email: '  Alice@Example.org  ', uid: ALICE });
+    assert.ok(EV().get(EMAIL));
+    assert.equal(sent.length, 1);
 });

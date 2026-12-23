@@ -56,7 +56,8 @@ descix quickstart
 - (default, no flag needed): Device login — opens a browser for Powch authentication
 - `--wallet`: Direct wallet signature authentication (advanced, not yet implemented)
 - `-u, --url <url>`: API URL override
-- `--no-oauth`: Skip the OAuth long-lived token leg (wallet-signature login only)
+- `--no-oauth`: Skip the OAuth login leg (refused unless `--accept-no-renewal` is also given: the session then cannot renew)
+- `--accept-no-renewal`: With `--no-oauth`: acknowledge that the session cannot renew and a new `descix login` is needed when it ends
 - `--scope <scope>`: OAuth scope to request (default: `mcp:read mcp:tools mcp:write mcp:admin`)
 
 **Example:**

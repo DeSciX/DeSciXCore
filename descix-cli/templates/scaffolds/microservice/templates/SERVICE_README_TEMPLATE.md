@@ -22,8 +22,10 @@ descix microservice register                     # register the service manifest
 > **Calling /apifront — the microservice IS the CLI's api-client in the cloud**
 > (CEO-D-2026-06-02-APP-MICROSERVICE-IS-CLI-CLIENT-WALLET-SIG). The scaffold
 > `mcpClient` authenticates AS the developer: it reads `DEVELOPER_WALLET_ADDRESS`
-> + `DEVELOPER_SIGNATURE` (the developer's own wallet credential, from
-> `.descix/wallet.json`) and calls `reconnect_by_wallet` to mint a session —
+> + `DEVELOPER_SIGNATURE` (the developer's own wallet credential; a wallet file
+> carries a signature only for a login issued one, and a new login carries none —
+> per-app service accounts are replacing this and are not available yet) and calls
+> `reconnect_by_wallet` to mint a session —
 > exactly like the CLI. Put the credential in the GITIGNORED `dev-overrides.json`
 > (dev) / a secret (prod), NEVER `defaults-config.json`. There is NO per-service
 > key and NO service account for the data plane. Inbound calls carry the caller's

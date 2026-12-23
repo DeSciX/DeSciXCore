@@ -141,3 +141,14 @@ test('the package index re-exports the write-window contract from its one owner 
         assert.equal(typeof mesh[name] === 'string' || typeof mesh[name] === 'function', true, `${name} is exported by the owner`);
     }
 });
+
+test('parseWriteWindowScope: the one scope parser (naming); the mesh module re-exports it', async () => {
+    const naming = await import('../src/naming/index.js');
+    assert.equal(mesh.parseWriteWindowScope, naming.parseWriteWindowScope);
+    assert.equal(mesh.isWriteWindowScope, naming.isWriteWindowScope);
+    assert.equal(mesh.WRITE_WINDOW_PLATFORM_SCOPE, naming.WRITE_WINDOW_PLATFORM_SCOPE);
+    assert.deepEqual(mesh.parseWriteWindowScope('platform'), { kind: 'platform', appId: null });
+    assert.deepEqual(mesh.parseWriteWindowScope('app:descix_ssgpod'), { kind: 'app', appId: 'descix_ssgpod' });
+    assert.deepEqual(mesh.parseWriteWindowScope(appWriteWindowScope('daita-AbC_9')), { kind: 'app', appId: 'daita-AbC_9' });
+    for (const bad of ['app:', 'app', 'apps:x', 'app:a b', 'app:-x', '', null, 5]) assert.equal(mesh.parseWriteWindowScope(bad), null, String(bad));
+});

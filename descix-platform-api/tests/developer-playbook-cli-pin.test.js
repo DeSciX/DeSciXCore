@@ -96,7 +96,7 @@ test('step 1 pins production with the flag after the subcommand, the form config
     assert.ok(!/there is no default/i.test(s.do), 'says the CLI has no default; production is its default');
 });
 
-test('site steps state the manifest, dry-run, silent-skip and take-down behaviour', () => {
+test('site steps state the manifest, dry-run, refusal and take-down behaviour', () => {
     const publish = DESCIX_DEVELOPER_PLAYBOOK.script.find((x) => x.step === 'publish_site').do;
     // app init always writes .descix/manifests/site.json, and with a manifest -p is ignored, so the
     // lead command of a playbook-created app carries no -p.
@@ -105,7 +105,8 @@ test('site steps state the manifest, dry-run, silent-skip and take-down behaviou
     assert.match(publish, /buildCommand/);
     assert.match(publish, /read the "Would remove" list, then run the same command without --dry-run/);
     assert.match(publish, /Only a repo with no site manifest uses -p <dir>, which defaults to \.\/site/);
-    assert.match(publish, /does not exist is skipped without a warning/);
+    assert.match(publish, /site upload refuses, with a non-zero exit and nothing uploaded, a manifest source path that does not exist, a literal include entry that matches no file, a source path that is a symbolic link, any symbolic link inside a source that no exclude matches, and an upload of zero files\./);
+    assert.ok(!/skipped without a warning/.test(publish), 'states the pre-5.1.0 silent skip');
     const down = DESCIX_DEVELOPER_PLAYBOOK.script.find((x) => x.step === 'take_site_down').do;
     assert.match(down, /one-page site/);
     assert.match(down, /site delete -c <community> -a <issued id>/);

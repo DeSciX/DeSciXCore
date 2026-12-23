@@ -7,43 +7,33 @@
  * existed (GOLDEN below was captured from the pre-change module at origin/main 152458e with Date.now and
  * Math.random frozen); a provider answer without an id returned as undefined instead of thrown; a header
  * outside the allow-list, or a value carrying CR/LF (header injection), let through; a refused call that
- * still reached Gmail.
- * The Gmail transport and the config are mocked; nothing is sent.
+ * still reached SES.
+ * The SES transport and the config are mocked; nothing is sent.
  *
  * Run (from descix-platform-api/): node --test --experimental-test-module-mocks tests/send-email-message-id-headers.test.js
  */
 import { test, mock, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { MAIL_FIXTURE_CONFIG, sesNamedExports, readable } from './helpers/ses-fake.js';
 
 const sent = [];
-let answer = (n) => ({ data: { id: `gmail-id-${n}` } });
 
-mock.module('googleapis', {
-    namedExports: {
-        google: {
-            auth: { JWT: class { constructor(opts) { this.opts = opts; } } },
-            gmail: () => ({
-                users: { messages: { send: async ({ requestBody }) => {
-                    sent.push(Buffer.from(requestBody.raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-                    return answer(sent.length);
-                } } }
-            })
-        }
-    }
-});
+const ses = sesNamedExports(sent);
+mock.module('@aws-sdk/client-sesv2', { namedExports: ses });
 
 mock.module('@descix/cloud-core', {
     namedExports: {
         getCloudConfig: () => ({
-            DESCIX_ROUTER_COMMUNITY_MANAGER: 'router@fixture.invalid',
-            GMAIL_SENDER_EMAIL: 'reply@fixture.invalid',
-            GOOGLE_APPLICATION_CREDENTIALS: { client_email: 'sa@fixture.invalid', private_key: 'fixture' }
+            ...MAIL_FIXTURE_CONFIG,
         })
     }
 });
 
-/** The three messages the pre-change module built (plain, html, verification), byte for byte. */
-const GOLDEN = ["From: DeSciX <router@fixture.invalid>\nTo: to@fixture.invalid\nReply-To: reply@fixture.invalid\nSubject: Plain subject\nContent-Type: text/plain; charset=\"UTF-8\"\n\nline one\nline two","From: DeSciX <router@fixture.invalid>\nTo: to@fixture.invalid\nReply-To: reply@fixture.invalid\nSubject: Rich subject\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=\"descix-alt-1700000000000-4fzzzxjy\"\n\n--descix-alt-1700000000000-4fzzzxjy\nContent-Type: text/plain; charset=\"UTF-8\"\n\ntext alt\n--descix-alt-1700000000000-4fzzzxjy\nContent-Type: text/html; charset=\"UTF-8\"\n\n<p>hi</p>\n--descix-alt-1700000000000-4fzzzxjy--","From: DeSciX <router@fixture.invalid>\nTo: to@fixture.invalid\nReply-To: reply@fixture.invalid\nSubject: Your DeSciX verification code\nContent-Type: text/plain; charset=\"UTF-8\"\n\nYour DeSciX verification code is: 123456\n\nThis code expires in 15 minutes.\nIf you did not request this, please ignore this email."];
+/**
+ * The three messages (plain, html, verification) with each base64 body shown decoded. Headers, order and boundaries are
+ * exact; the wire form (base64, line lengths) is pinned by send-email-transfer-encoding.test.js.
+ */
+const GOLDEN = ["From: DeSciX <router@fixture.invalid>\nTo: to@fixture.invalid\nReply-To: reply@fixture.invalid\nSubject: Plain subject\nMIME-Version: 1.0\nContent-Type: text/plain; charset=\"UTF-8\"\nContent-Transfer-Encoding: base64\n\nline one\nline two", "From: DeSciX <router@fixture.invalid>\nTo: to@fixture.invalid\nReply-To: reply@fixture.invalid\nSubject: Rich subject\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=\"descix-alt-1700000000000-4fzzzxjy\"\n\n--descix-alt-1700000000000-4fzzzxjy\nContent-Type: text/plain; charset=\"UTF-8\"\nContent-Transfer-Encoding: base64\n\ntext alt\n--descix-alt-1700000000000-4fzzzxjy\nContent-Type: text/html; charset=\"UTF-8\"\nContent-Transfer-Encoding: base64\n\n<p>hi</p>\n--descix-alt-1700000000000-4fzzzxjy--", "From: DeSciX <router@fixture.invalid>\nTo: to@fixture.invalid\nReply-To: reply@fixture.invalid\nSubject: Your DeSciX verification code\nMIME-Version: 1.0\nContent-Type: text/plain; charset=\"UTF-8\"\nContent-Transfer-Encoding: base64\n\nYour DeSciX verification code is: 123456\n\nThis code expires in 15 minutes.\nIf you did not request this, please ignore this email."];
 
 let email;
 before(async () => { email = await import('../src/email/index.js'); });
@@ -54,28 +44,28 @@ const frozen = async (fn) => {
     try { return await fn(); } finally { Date.now = now; Math.random = rnd; }
 };
 
-test('without headers the MIME is byte-for-byte the pre-change message (plain, html, verification)', async () => {
+test('without headers the headers and decoded bodies are exactly the reviewed messages (plain, html, verification)', async () => {
     sent.length = 0;
     await frozen(async () => {
         await email.sendEmail('to@fixture.invalid', 'Plain subject', 'line one\nline two');
         await email.sendEmail('to@fixture.invalid', 'Rich subject', 'text alt', null, { html: '<p>hi</p>' });
         await email.sendVerificationEmail('to@fixture.invalid', '123456', 15);
     });
-    assert.deepEqual(sent, GOLDEN);
+    assert.deepEqual(sent.map(readable), GOLDEN);
 });
 
 test('sendEmail returns { message_id } from the provider answer', async () => {
     sent.length = 0;
     const out = await email.sendEmail('to@fixture.invalid', 'S', 'b');
-    assert.deepEqual(out, { message_id: 'gmail-id-1' });
+    assert.deepEqual(out, { message_id: 'ses-id-1' });
 });
 
 test('a provider answer without an id is THROWN (EMAIL_PROVIDER_NO_MESSAGE_ID), never returned as undefined', async () => {
-    for (const bad of [undefined, {}, { data: {} }, { data: { id: '' } }, { data: { id: 7 } }]) {
-        answer = () => bad;
+    for (const bad of [undefined, {}, { MessageId: '' }, { MessageId: 7 }]) {
+        ses.setAnswer(() => bad);
         await assert.rejects(email.sendEmail('to@fixture.invalid', 'S', 'b'), (e) => e.code === 'EMAIL_PROVIDER_NO_MESSAGE_ID');
     }
-    answer = (n) => ({ data: { id: `gmail-id-${n}` } });
+    ses.setAnswer((n) => ({ MessageId: `ses-id-${n}` }));
 });
 
 test('List-Unsubscribe and List-Unsubscribe-Post are written after Subject, on both message shapes', async () => {
@@ -90,7 +80,7 @@ test('List-Unsubscribe and List-Unsubscribe-Post are written after Subject, on b
     assert.ok(Object.isFrozen(email.EMAIL_EXTRA_HEADERS));
 });
 
-test('any other header name is refused BY NAME, a CR/LF or empty value is refused, and nothing reaches Gmail', async () => {
+test('any other header name is refused BY NAME, a CR/LF or empty value is refused, and nothing reaches SES', async () => {
     sent.length = 0;
     for (const name of ['Bcc', 'From', 'list-unsubscribe', 'X-Anything']) {
         await assert.rejects(email.sendEmail('to@fixture.invalid', 'S', 'b', null, { headers: { [name]: 'v' } }), (e) => {
@@ -104,5 +94,5 @@ test('any other header name is refused BY NAME, a CR/LF or empty value is refuse
     for (const headers of [[], 'List-Unsubscribe: x']) {
         await assert.rejects(email.sendEmail('to@fixture.invalid', 'S', 'b', null, { headers }), (e) => e.code === 'EMAIL_HEADERS_INVALID');
     }
-    assert.equal(sent.length, 0, 'a refused call never reaches Gmail');
+    assert.equal(sent.length, 0, 'a refused call never reaches SES');
 });

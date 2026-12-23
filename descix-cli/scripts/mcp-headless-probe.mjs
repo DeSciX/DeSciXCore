@@ -11,8 +11,9 @@ import path from 'node:path';
 export async function runProbe(CLI, serviceMode) {
     register(new URL('./mcp-auth-tripwire.mjs', import.meta.url).href, import.meta.url);
     const srv = http.createServer((_q, res) => {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'ERROR', auth_status: 'AUTH_FAILED', message: 'No account found with this wallet address.' }));
+        // The platform's own auth refusal: HTTP 401 carrying AUTH_FAILED (the only shape that makes the client renew).
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ERROR', auth_status: 'AUTH_FAILED', message: 'User session invalid or expired.' }));
     });
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reach-'));
@@ -24,16 +25,15 @@ export async function runProbe(CLI, serviceMode) {
     process.chdir(dir);
     const { DeSciXApiClient } = await import(path.join(CLI, 'lib/api-client.js'));
     const c = new DeSciXApiClient({ projectRoot: dir, ...(serviceMode ? { serviceMode: true } : {}) });
-    c.setCredentials({
-        userId: 'probe', accessToken: null,
-        walletAddress: '0x0000000000000000000000000000000000000001', signature: '0x' + '11'.repeat(65),
-    });
+    // A session the platform refuses and no OAuth login to renew it from: the dead-chain path, where the CLI used to
+    // fall into an interactive device login. It must now say `descix login` and enter no login module.
+    c.setCredentials({ userId: 'probe', accessToken: 'probe-refused-session', oauth: null });
     let headlessThrow = false, authEntered = false, other = null;
     try { await c.invoke('get_credit_balance', {}); }
     catch (e) {
         const msg = String((e && e.message) || e);
         if (e?.code === 'AUTH_MODULE_ENTERED' || /AUTH_MODULE_ENTERED/.test(msg)) authEntered = true;
-        else if (/No interactive login fallback/i.test(msg)) headlessThrow = true;
+        else if (e?.code === 'LOGIN_REQUIRED' && /descix login/.test(msg)) headlessThrow = true;
         else other = msg.slice(0, 120);
     }
     srv.close();

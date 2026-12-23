@@ -7,35 +7,22 @@
  * below feeds the detector the text it rendered, so the positive assertion on the migration
  * receipt cannot pass vacuously.
  *
- * The Gmail transport and the config are mocked; nothing is sent.
+ * The SES transport and the config are mocked; nothing is sent.
  *
  * Run (from descix-platform-api/): node --test --experimental-test-module-mocks tests/migration-receipt-email.test.js
  */
 import { test, mock, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { MAIL_FIXTURE_CONFIG, sesNamedExports } from './helpers/ses-fake.js';
 
 const sent = [];
 
-mock.module('googleapis', {
-    namedExports: {
-        google: {
-            auth: { JWT: class { constructor(opts) { this.opts = opts; } } },
-            gmail: () => ({
-                users: { messages: { send: async ({ requestBody }) => {
-                    sent.push(Buffer.from(requestBody.raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-                    return { data: { id: `fixture-msg-${sent.length}` } }; // Gmail's answer carries the message id
-                } } }
-            })
-        }
-    }
-});
+mock.module('@aws-sdk/client-sesv2', { namedExports: sesNamedExports(sent) });
 
 mock.module('@descix/cloud-core', {
     namedExports: {
         getCloudConfig: () => ({
-            DESCIX_ROUTER_COMMUNITY_MANAGER: 'router@fixture.invalid',
-            GMAIL_SENDER_EMAIL: 'reply@fixture.invalid',
-            GOOGLE_APPLICATION_CREDENTIALS: { client_email: 'sa@fixture.invalid', private_key: 'fixture' },
+            ...MAIL_FIXTURE_CONFIG,
             DESCIX_ADMIN_GROUP: null
         })
     }

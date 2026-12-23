@@ -502,6 +502,7 @@ export const AppContextView = {
   DEVELOPER_TOOLS: 'DEVELOPER_TOOLS',
   DEVICE_LOGIN: 'DEVICE_LOGIN', // CLI/MCP device login flow
   CONNECT_CEREMONY: 'CONNECT_CEREMONY', // browser OAuth connect ceremony (claude.ai) — sibling of DEVICE_LOGIN
+  WRITE_WINDOW_APPROVAL: 'WRITE_WINDOW_APPROVAL', // /approve?window=: a person signs a connector write window — sibling of CONNECT_CEREMONY
   STANDALONE_APP: 'STANDALONE_APP', // Isolated Standalone App mode
   ERROR: 'ERROR',
   // Content Management Views

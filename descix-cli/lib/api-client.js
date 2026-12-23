@@ -12,6 +12,9 @@ import { WorkspaceConfig } from './workspace-config.js';
 import { resolveOrigin } from './origin.js';
 import { reportEnvironment, EXPLICIT_ORIGIN_SOURCE } from './environment-report.js';
 import { diag } from './diagnostic-log.js';
+import { SessionRenewal } from './session-renewal.js';
+import { isOAuthAccessTokenFresh } from './oauth-client.js';
+import { WalletFileManager } from './wallet-file.js';
 
 /**
  * THE effective API origin for this invocation, with the source that chose it: the environment
@@ -53,6 +56,15 @@ export class DeSciXApiClient {
     // api-client to call /apifront AS the developer). It NEVER falls back to interactive
     // device login on a 401 — a Cloud Run service has no TTY — it hard-fails instead.
     this.serviceMode = options.serviceMode === true;
+    // The wallet file this client's credentials came from (set by loadCredentials); renewals persist there.
+    this.walletPath = options.walletPath || null;
+    // THE session-renewal state machine (lib/session-renewal.js): the one owner, consumed here and nowhere else.
+    this._renewal = this._makeRenewal(options);
+  }
+
+  /** The renewal owner for this client. A subclass with another credential model (the service client) overrides it. */
+  _makeRenewal(options = {}) {
+    return new SessionRenewal(this, options.renewal || {});
   }
 
   /**
@@ -107,8 +119,15 @@ export class DeSciXApiClient {
     // I1 (A', rev 2): ALWAYS, not default-only. Silence was the defect; PROD was not.
     reportEnvironment({ origin: this.baseUrl, source: originSource });
 
-    // Step 3: Load credentials from known wallet location
-    await this.loadCredentials();
+    // Step 3: Load credentials from known wallet location. A CORRUPT wallet does not stop a command that needs no login
+    // (help, tell-me-how, login itself, any guest call): it is warned about, naming the real path, and the command goes
+    // on as a guest. A command that needs a login fails loud at its first authenticated call (see invoke).
+    try {
+      await this.loadCredentials();
+    } catch (e) {
+      if (e.code !== 'WALLET_CORRUPT') throw e;
+      console.error(`[ApiClient] ${e.message} Commands that need a login will fail until then; continuing as a guest.`);
+    }
 
     this._initialized = true;
   }
@@ -154,9 +173,9 @@ export class DeSciXApiClient {
    * OAuth bearer — verified by the app layer (verifyMcpAccessToken on /mcp; scope/exposure
    * gate + checkCommandPermission) — is the wall. No Google identity token, no gcloud, no
    * ~1h SSO reauth. The CLI's session credential still travels in the request BODY for the
-   * /apifront auth middleware (the wallet-sig/API_KEY headless path, CEO-D-2026-06-02).
+   * /apifront auth middleware (user_id + access_token).
    *
-   * ensureSession() keeps the token fresh (silent refresh); this method only ATTACHES it.
+   * ensureSession() keeps the token fresh (SessionRenewal's silent refresh); this method only ATTACHES it.
    * No-op when no OAuth credential is cached — never a fabricated fallback.
    *
    * @param {Object} axiosConfig
@@ -164,64 +183,11 @@ export class DeSciXApiClient {
    */
   _applyOAuthBearerIfAvailable(axiosConfig) {
     const oauthBlock = this.credentials?.oauth;
-    if (!oauthBlock?.access_token) return axiosConfig;
+    // Only a FRESH token is worth sending: a stale one is refused by whatever verifies it, and refreshing it just
+    // for the header would spend the refresh token on a session that works (renewal refreshes only when it exchanges).
+    if (!oauthBlock?.access_token || !isOAuthAccessTokenFresh(oauthBlock, 0)) return axiosConfig;
     axiosConfig.headers = { ...(axiosConfig.headers || {}), Authorization: `Bearer ${oauthBlock.access_token}` };
     return axiosConfig;
-  }
-
-  /**
-   * OAuth silent refresh, the gcloud-ADC analogue.
-   *
-   * When the cached OAuth access token is expired (or within the 60s skew window), POST
-   * grant_type=refresh_token to /oauth/token. The AS ROTATES the refresh token on use, so
-   * BOTH returned tokens are persisted back to wallet.json immediately — losing the rotated
-   * refresh token would trip the AS's reuse-detection and revoke the whole chain.
-   *
-   * Non-interactive for up to 30 days of inactivity (sliding window under rotation). If the
-   * refresh is rejected (revoked/expired chain), we FAIL LOUD once per process and leave the
-   * wallet-sig path — which is untouched by the OAuth branch — to carry the session; the
-   * user re-runs `descix login` to re-establish OAuth.
-   */
-  async _ensureOAuthAccessToken() {
-    const oauthBlock = this.credentials?.oauth;
-    if (!oauthBlock?.refresh_token || this._oauthRefreshFailed) return;
-
-    const { isOAuthAccessTokenFresh, refreshOAuthTokens, buildOAuthCredentialBlock } = await import('./oauth-client.js');
-    if (isOAuthAccessTokenFresh(oauthBlock)) return;
-
-    try {
-      const tokens = await refreshOAuthTokens(this.baseUrl, {
-        refreshToken: oauthBlock.refresh_token,
-        clientId: oauthBlock.client_id,
-      });
-      const updated = buildOAuthCredentialBlock({
-        clientId: oauthBlock.client_id,
-        tokens,
-        tokenEndpointBase: this.baseUrl,
-      });
-      this.credentials.oauth = updated;
-
-      // Persist the ROTATED pair to wallet.json (same write path as the session refresh).
-      try {
-        const { WalletFileManager } = await import('./wallet-file.js');
-        const walletPath = await WalletFileManager.findWalletFile(this.workspaceRoot || process.cwd());
-        if (walletPath) {
-          const walletData = await WalletFileManager.loadWalletFile(walletPath);
-          if (walletData) {
-            walletData.oauth = updated;
-            await WalletFileManager.saveWalletFile(walletPath, walletData);
-          }
-        }
-      } catch (saveErr) {
-        console.error('[ApiClient] Failed to persist rotated OAuth tokens to wallet file:', saveErr.message);
-      }
-    } catch (error) {
-      // Revoked/expired refresh chain (or AS unreachable): loud, once per process. The
-      // wallet-sig session path proceeds independently — no silent credential fabrication.
-      this._oauthRefreshFailed = true;
-      console.error(`[ApiClient] OAuth silent refresh failed: ${error.message}. ` +
-        `Run 'descix login' to re-establish OAuth credentials.`);
-    }
   }
 
   /**
@@ -233,14 +199,14 @@ export class DeSciXApiClient {
    */
   buildRequestBody(command, params = {}, credentials = null) {
     const creds = credentials || this.credentials || {};
-    
+
+    // The session is the credential: user_id + access_token. A wallet address and a signature are never
+    // sent (the platform refuses a signature as a credential, and the session exchange refuses it by name).
     const requestBody = {
       command,
       params,
       user_id: creds.userId || null,
       access_token: creds.accessToken || null,
-      wallet_address: creds.walletAddress || null,
-      signature: creds.signature || null,
       guild_id: params.guild_id || null
     };
 
@@ -252,63 +218,17 @@ export class DeSciXApiClient {
   }
 
   /**
-   * Ensure we have a valid session by calling reconnect_by_wallet if needed
-   * This is called automatically before authenticated API calls
+   * Make sure the session is usable before a request: renew it when it ends within the margin and keep the
+   * OAuth access token fresh. The state machine is SessionRenewal's; this is only the seam.
    * @returns {Promise<void>}
    */
   async ensureSession() {
-    // OAuth branch: keep the cached OAuth access token fresh (silent
-    // refresh against /oauth/token). Runs ONLY when an `oauth` credential block exists in
-    // wallet.json (written by `descix login`) — the wallet-sig session path below is
-    // untouched and remains the headless/API_KEY credential (design §2.6).
-    if (this.credentials?.oauth?.refresh_token) {
-      await this._ensureOAuthAccessToken();
-    }
+    await this._renewal.ensureFresh();
+  }
 
-    // If we already have an access token, assume it's valid (will retry if expired)
-    if (this.credentials?.accessToken) {
-      return;
-    }
-
-    // If we have wallet credentials but no session, get one via reconnect_by_wallet
-    if (this.credentials?.walletAddress && this.credentials?.signature) {
-      try {
-        // Use invokeRaw to avoid session check recursion
-        // We pass skipSessionCheck: true to invokeRaw to be extra safe
-        const result = await this.invokeRaw('reconnect_by_wallet', {
-          wallet_address: this.credentials.walletAddress,
-          signature: this.credentials.signature
-        }, null, { skipSessionCheck: true });
-        
-        if (result.status === 'OK' && result.message?.sessionInfo?.access_token) {
-          this.credentials.accessToken = result.message.sessionInfo.access_token;
-          // Also update userId if returned (in case it was missing)
-          if (result.message.sessionInfo.id) {
-            this.credentials.userId = result.message.sessionInfo.id;
-          }
-          
-          // Save updated credentials to wallet file
-          try {
-            const { WalletFileManager } = await import('./wallet-file.js');
-            const walletPath = await WalletFileManager.findWalletFile(this.workspaceRoot || process.cwd());
-            if (walletPath) {
-              const walletData = await WalletFileManager.loadWalletFile(walletPath);
-              if (walletData) {
-                walletData.sessionToken = this.credentials.accessToken;
-                walletData.userId = this.credentials.userId;
-                walletData.expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-                await WalletFileManager.saveWalletFile(walletPath, walletData);
-              }
-            }
-          } catch (saveErr) {
-            console.error('[ApiClient] Failed to save refreshed session to wallet file:', saveErr.message);
-          }
-        }
-      } catch (error) {
-        // If reconnect fails, continue anyway - the actual request will fail with proper error
-        console.error('[ApiClient] Failed to create session via wallet:', error.message);
-      }
-    }
+  /** Renew the session now, whatever its age (descix reconnect). Throws a RenewalError naming what to do. */
+  async renewSession() {
+    await this._renewal.renewNow();
   }
 
   /**
@@ -419,7 +339,7 @@ export class DeSciXApiClient {
     }
 
     // Build request with potentially updated credentials (after ensureSession)
-    const requestBody = this.buildRequestBody(command, params, this.credentials || credentials);
+    const requestBody = this.buildRequestBody(command, params, options.asGuest ? {} : (this.credentials || credentials));
     
     // If we are triggering device login, we MUST NOT pass an expired session token
     // or the backend will reject it before we can even request a new code.
@@ -465,56 +385,33 @@ export class DeSciXApiClient {
       return data;
     } catch (error) {
       // Check if this is an auth failure that we can retry
-      const isAuthError = error.response?.status === 401 || 
-                          error.response?.auth_status === 'AUTH_FAILED' ||
-                          error.message?.includes('session') ||
-                          error.message?.includes('expired');
-      
-      // If auth failed and we have wallet credentials, try to refresh session once — unless the
-      // caller turned recovery off (options.noAuthRecovery: a background refresh that must never
-      // reconnect or start an interactive login; its refusal is just an error).
-      if (isAuthError && 
+      // The platform's OWN auth refusal: HTTP 401 carrying its AUTH_FAILED status (apiFront answers a missing,
+      // invalid or expired session, a refused delegate key and an unreadable ceiling this way). Nothing else is an
+      // auth failure: an app-level error that merely mentions a "session" must not mint a new one.
+      const isAuthError = error.response?.status === 401 && error.response?.data?.auth_status === 'AUTH_FAILED';
+
+      // A GUEST call carrying a dead stored session is refused at the route (401) before the guest path: send it
+      // again as a guest, without the session, once.
+      if (isAuthError && options.allowGuest && !options._guestRetried) {
+        return this.invoke(command, params, { ...options, asGuest: true, _guestRetried: true });
+      }
+
+      // The platform refused the session: renew it (OAuth refresh if needed, then the exchange) and retry the
+      // request ONCE — unless the caller turned recovery off (options.noAuthRecovery: a background refresh must
+      // never renew). A renewal failure is thrown as it is: it names what to do (try later, or `descix login`;
+      // the CLI never starts a login by itself).
+      if (isAuthError &&
           !options.noAuthRecovery &&
-          this.credentials?.walletAddress && 
-          this.credentials?.signature &&
-          !options._retried) {
-        
-        // Clear existing access token
-        if (this.credentials) {
-          this.credentials.accessToken = null;
-        }
-        
-        // Try to get new session
-        await this.ensureSession();
-        
-        // If we got a new token, retry the original request
+          !options._retried &&
+          command !== 'device_request_login' && command !== 'device_check_status' &&
+          this._renewal.canRecover()) {
+        // The token THIS request carried is the one the platform refused (a concurrent renewal may have replaced the client's since).
+        await this._renewal.recover({ rejectedToken: requestBody.access_token ?? null });
         if (this.credentials?.accessToken) {
           return this.invoke(command, params, { ...options, _retried: true });
-        } else if (this.serviceMode) {
-          // Headless service context: no interactive device login is possible. The developer's
-          // wallet_address + signature failed to mint/refresh a session — fail loud (no fallback).
-          throw new Error(
-            `[ServiceApiClient] reconnect_by_wallet failed for command '${command}': the developer ` +
-            `credential (wallet_address + signature) did not yield a session. Check the credential in ` +
-            `dev-overrides.json (dev) / the secret (prod). No interactive login fallback in a microservice.`
-          );
-        } else if (command !== 'device_request_login' && command !== 'device_check_status') {
-          // If refresh failed (e.g. signature invalid or user not found), 
-          // we should trigger device login if this is a CLI environment
-          diag('[ApiClient] Session refresh failed, triggering device login...');
-          const { loginDevice } = await import('./commands/auth.js');
-          await loginDevice({ url: this.baseUrl, workspaceRoot: this.workspaceRoot });
-          
-          // After login, credentials should be updated in the wallet file.
-          // Reload them and retry the request one last time.
-          this.credentials = null;
-          await this.loadCredentials();
-          if (this.credentials?.accessToken) {
-            return this.invoke(command, params, { ...options, _retried: true });
-          }
         }
       }
-      
+
       if (error.response) {
         // Axios error with response
         const errorData = error.response.data || { message: 'HTTP request failed' };
@@ -580,32 +477,22 @@ export class DeSciXApiClient {
       }
     }
 
-    try {
-      const { WalletFileManager } = await import('./wallet-file.js');
-      
-      // Load wallet from known location: {workspaceRoot}/.descix/wallet.json
-      const walletData = await WalletFileManager.loadFromWorkspace(this.workspaceRoot);
-      if (!walletData) {
-        return null;
-      }
-
-      this.credentials = {
-        userId: walletData.userId || null,
-        accessToken: walletData.sessionToken || null,
-        walletAddress: walletData.walletAddress || null,
-        signature: walletData.signature || null,
-        communityId: walletData.communityId || null,
-        tokenSymbol: walletData.tokenSymbol || null,
-        // OAuth credential block (gcloud-ADC analogue) — null when never logged in
-        // via the device→OAuth bridge; the wallet-sig path is then the sole credential.
-        oauth: walletData.oauth || null
-      };
-
-      return this.credentials;
-    } catch (error) {
-      console.error('[ApiClient] Error loading credentials:', error.message);
+    // The session in a wallet belongs to ONE origin: the one this command resolved.
+    if (!this.baseUrl) await this.ensureBaseUrl();
+    if (this.credentials) return this.credentials; // initialize() loaded them while settling the origin
+    const walletPath = WalletFileManager.getWalletPath(this.workspaceRoot);
+    // Load wallet from known location: {workspaceRoot}/.descix/wallet.json. A wallet an older CLI wrote holds no login
+    // for this CLI (see wallet-environment.js). Nothing is swallowed: a corrupt file is named as itself, never read as
+    // "not logged in". (No wallet file at all is a null.)
+    const walletData = await WalletFileManager.loadWalletFileSettled(walletPath);
+    if (!walletData) {
       return null;
     }
+
+    this.credentials = WalletFileManager.toCredentials(walletData, this.baseUrl);
+    this.walletPath = walletPath;
+
+    return this.credentials;
   }
 
   /**

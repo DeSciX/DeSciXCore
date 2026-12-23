@@ -3,7 +3,7 @@
  *
  * `descix login` and `descix whoami` refresh the command-surface cache right after their own
  * server calls. If that one call is refused (a 401, an expired session), DeSciXApiClient.invoke's
- * recovery would reconnect by wallet and then start an INTERACTIVE device login — a second sign-in
+ * recovery would try to renew the session (and used to start an INTERACTIVE device login) — a second sign-in
  * inside login, or a surprise browser from whoami. refreshCommandSurface passes noAuthRecovery
  * (and skipSessionCheck); the refusal becomes one plain line and the command carries on.
  *
@@ -27,7 +27,7 @@ mock.module('axios', {
     post: async (url, body) => {
       posts.push(body.command);
       const err = new Error('Request failed with status code 401');
-      err.response = { status: 401, data: { status: 'ERROR', message: 'Session expired' } };
+      err.response = { status: 401, data: { status: 'ERROR', auth_status: 'AUTH_FAILED', message: 'User session invalid or expired.' } };
       throw err;
     },
   },
@@ -61,7 +61,7 @@ test('a 401 from get_command_surface: one line, no reconnect, no second login, c
     assert.equal(lines.length, 1);
     assert.match(lines[0], /^The help listing's command surface was not refreshed: /);
     assert.deepEqual(posts, ['get_command_surface'], 'exactly one request, no retry');
-    assert.deepEqual(sessions, [], 'no ensureSession (no OAuth refresh, no reconnect_by_wallet)');
+    assert.deepEqual(sessions, [], 'no ensureSession (no OAuth refresh, no session exchange)');
     assert.deepEqual(logins, [], 'no device login');
     assert.equal(fs.existsSync(commandSurfaceCachePath()), false);
   } finally {
@@ -70,10 +70,11 @@ test('a 401 from get_command_surface: one line, no reconnect, no second login, c
   }
 });
 
-test('NEGATIVE CONTROL: the same 401 WITHOUT noAuthRecovery enters recovery (reconnect, then device login)', async () => {
+test('NEGATIVE CONTROL: the same 401 WITHOUT noAuthRecovery enters recovery (this login has no OAuth chain: LOGIN_REQUIRED naming descix login, and NO login is started)', async () => {
   posts.length = 0; logins.length = 0;
-  const { c, sessions } = signedInClient();
-  await assert.rejects(c.invoke('get_command_surface', {}, { allowGuest: false, skipSessionCheck: true }));
-  assert.ok(sessions.length >= 1, 'recovery called ensureSession');
-  assert.deepEqual(logins, ['loginDevice'], 'recovery started a device login');
+  const { c } = signedInClient();
+  const err = await c.invoke('get_command_surface', {}, { allowGuest: false, skipSessionCheck: true }).then(() => assert.fail('no throw'), (e) => e);
+  assert.equal(err.code, 'LOGIN_REQUIRED', 'recovery ran and said what to do');
+  assert.match(err.message, /descix login/);
+  assert.deepEqual(logins, [], 'the CLI never starts a login by itself');
 });

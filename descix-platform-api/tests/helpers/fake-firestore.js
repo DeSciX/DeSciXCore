@@ -1,7 +1,7 @@
 /**
  * An in-memory Firestore standing in for CacheFirestore in owner tests: a flat map of document paths.
  * `.db` supports collection(path).doc(id) / where('==' | '>=' | '<', incl. FieldPath.documentId()) / limit /
- * get / listDocuments, doc get / set / create / update / delete / listCollections, and runTransaction with
+ * get / listDocuments (a dotted field path reads a nested map field, as Firestore does), doc get / set / create / update / delete / listCollections, and runTransaction with
  * get / set / update / delete (FieldValue.delete() honoured). The CacheFirestore helpers the User model uses
  * (get_doc, get_docs, get_docs_with_ids, put_doc, update_doc_fields, delete_doc) read the same map.
  *
@@ -108,7 +108,7 @@ export function createFakeFirestore(real) {
                 if (max == null) counters.unboundedReads += 1;
                 const depth = collPath.split('/').length + 1;
                 const hit = (path, d) => filters.every(([f, op, v]) => {
-                    const x = isDocId(f) ? path.split('/').pop() : d[f];
+                    const x = isDocId(f) ? path.split('/').pop() : f.split('.').reduce((o, k) => (o == null ? undefined : o[k]), d);
                     if (op === '==') return x === v;
                     if (typeof x !== 'string') return false;
                     return op === '>=' ? x >= v : x < v;
@@ -192,6 +192,8 @@ export function createFakeFirestore(real) {
         log,
         faults,
         put,
+        /** Set (an ISO instant) or drop (null) the server createTime a document's snapshots carry. */
+        setCreateTime(path, iso) { if (iso === null) created.delete(path); else created.set(path, new Date(iso).toISOString()); },
         counters,
         get: (path) => (docs.has(path) ? clone(docs.get(path)) : undefined),
         reset() {

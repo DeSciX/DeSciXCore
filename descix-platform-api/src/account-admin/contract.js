@@ -6,12 +6,15 @@
  * @descix/platform-api; none re-enumerates them.
  */
 import crypto from 'node:crypto';
+import { secretPath } from '@descix/cloud-core/secret-path';
 
 /** Why an account-admin act refused or a store owner failed. A consumer branches on the code, never the message. */
 export const AccountAdminRefusal = Object.freeze({
     ACCOUNT_RULE_INVALID: 'ACCOUNT_RULE_INVALID',
     ACCOUNT_TARGET_INVALID: 'ACCOUNT_TARGET_INVALID',
     ACCOUNT_NOT_IN_RULE: 'ACCOUNT_NOT_IN_RULE',
+    /** Removed after the 2026-11 cleanup run: a one-time-listed account that fails a list guard (its window or recorded email). */
+    ACCOUNT_ONE_TIME_LIST_GUARD: 'ACCOUNT_ONE_TIME_LIST_GUARD',
     ACCOUNT_NOT_FOUND: 'ACCOUNT_NOT_FOUND',
     ACCOUNT_EMAIL_KEYED_LEGACY: 'ACCOUNT_EMAIL_KEYED_LEGACY',
     ACCOUNT_OWNS_PRODUCTS: 'ACCOUNT_OWNS_PRODUCTS',
@@ -134,6 +137,9 @@ export const STORE_OWNER_MERGE_METHODS = Object.freeze(['footprintForMerge', 'me
  * writes nothing. stampDelete(user, { planHash, startedAt, expectData }) writes the USERS doc's `admin_delete`
  * stamp in one transaction that refuses a changed doc; clearDeleteStamp(user, { planHash }) removes the stamp
  * only while it names that plan. It implements no restoreForUser.
+ * Every account view it returns (account, accountsByEmailPrefixes) carries `createdAt`: the USERS doc
+ * snapshot's SERVER createTime as an ISO instant (null when the read carries none), never a document field a
+ * client could write; the operator account rule's one-time list judges by it and refuses a view without it.
  */
 export const USER_OWNER_METHODS = Object.freeze(['account', 'accountsByEmailPrefixes', 'readMergeFields', 'preflightDelete', 'stampDelete', 'clearDeleteStamp']);
 
@@ -322,20 +328,7 @@ export function credentialValues(value, { keys } = {}) {
 
 const SECRET_SEGMENT = /^redacted-[0-9a-f]{16}$/;
 
-/**
- * THE public path of a document whose id is a credential (a session token, a device code, an auth code):
- * `<collection>/redacted-<first 16 hex of sha256(id)>`. A plan, receipt, log or error names such a document only
- * this way; the owner keeps the real path privately. One implementation for every owner.
- * @param {string} collection - the collection path (e.g. 'UserCache/<id>/Sessions', 'DeviceLoginRequests')
- * @param {string} id - the document id (the credential)
- */
-export function secretPath(collection, id) {
-    if (typeof collection !== 'string' || !collection || collection.startsWith('/') || collection.endsWith('/') || collection.split('/').length % 2 !== 1) {
-        throw new TypeError(`secretPath: a collection path is required (got ${JSON.stringify(collection)})`);
-    }
-    if (typeof id !== 'string' || !id) throw new TypeError('secretPath: the document id is required');
-    return `${collection}/redacted-${crypto.createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
-}
+export { secretPath };
 
 /** True when `path`'s document id is a secretPath digest. */
 export const isSecretPath = (path) => typeof path === 'string' && SECRET_SEGMENT.test(path.split('/').pop());

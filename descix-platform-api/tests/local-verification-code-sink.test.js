@@ -7,7 +7,7 @@
  * With the key on a managed runtime the send refuses before any write (cloud-core refuses that
  * config at boot: descix-cloud-core/tests/local-only-keys.test.js). The code is never logged.
  *
- * Firestore is an in-memory fake; the Gmail transport is mocked. Nothing leaves the process.
+ * Firestore is an in-memory fake; the SES transport is mocked. Nothing leaves the process.
  *
  * Run (from descix-platform-api/): node --test --experimental-test-module-mocks tests/local-verification-code-sink.test.js
  */
@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { MAIL_FIXTURE_CONFIG, sesNamedExports, readable } from './helpers/ses-fake.js';
 
 const real = await import('@descix/cloud-core');
 
@@ -28,17 +29,7 @@ class FakeCacheFirestore {
     async get_doc(p, id) { const d = coll(p).get(id); return d ? { ...d } : null; }
 }
 
-mock.module('googleapis', {
-    namedExports: {
-        google: {
-            auth: { JWT: class { constructor(opts) { this.opts = opts; } } },
-            gmail: () => ({ users: { messages: { send: async ({ requestBody }) => {
-                sent.push(Buffer.from(requestBody.raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-                return { data: { id: `fixture-msg-${sent.length}` } }; // Gmail's answer carries the message id
-            } } } })
-        }
-    }
-});
+mock.module('@aws-sdk/client-sesv2', { namedExports: sesNamedExports(sent) });
 
 /** The config the module reads; each test sets the runtime and the sink key. */
 let cfg;
@@ -59,9 +50,7 @@ beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pa-code-sink-'));
     sink = path.join(dir, 'nested', 'verification-codes.jsonl');
     cfg = {
-        DESCIX_ROUTER_COMMUNITY_MANAGER: 'router@fixture.invalid',
-        GMAIL_SENDER_EMAIL: 'reply@fixture.invalid',
-        GOOGLE_APPLICATION_CREDENTIALS: { client_email: 'sa@fixture.invalid', private_key: 'fixture' },
+        ...MAIL_FIXTURE_CONFIG,
         DESCIX_ADMIN_GROUP: null,
         isManagedCloudRuntime: false,
     };
@@ -72,7 +61,7 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const mailedCode = () => sent.at(-1).match(/\b(\d{6})\b/)[1];
+const mailedCode = () => readable(sent.at(-1)).match(/\b(\d{6})\b/)[1];
 const lines = () => fs.readFileSync(sink, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
 test('the config key the sink reads is a cloud-core local-only key (one owner of the key list)', () => {
@@ -139,4 +128,17 @@ test('an existing sink file readable by others is refused, not used', async () =
     fs.chmodSync(sink, 0o644);
     await assert.rejects(ev.sendEmailVerification({ email: EMAIL, uid: UID }), /has mode 644; it must be 600/);
     assert.equal(fs.readFileSync(sink, 'utf8'), '');
+});
+
+test('mail not configured: the caller gets a generic coded refusal, the detail is logged server-side, nothing is stored or sent', async () => {
+    cfg.AWS_SES_SECRET_ACCESS_KEY = undefined;
+    const r = await ev.sendEmailVerification({ email: EMAIL, uid: UID });
+    assert.equal(r.status, 'ERROR');
+    const out = JSON.stringify(r);
+    assert.match(out, /EMAIL_SENDING_UNAVAILABLE/);
+    assert.match(out, /temporarily unavailable/);
+    for (const leak of [/AWS_SES/, /\bMAIL_/, /IAM/, /config /, /Nothing was sent/]) assert.ok(!leak.test(out), `leaked ${leak}: ${out}`);
+    assert.ok(logged.some((l) => l.includes('AWS_SES_SECRET_ACCESS_KEY')), 'the detail is logged server-side');
+    assert.equal(store.size, 0);
+    assert.equal(sent.length, 0);
 });

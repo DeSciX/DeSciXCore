@@ -24,6 +24,7 @@
  *   node --test tests/mcp-origin-stamp.test.js                       # expect: GREEN
  */
 
+import { setCredentialBlock } from '../lib/wallet-environment.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -117,12 +118,13 @@ function tmpWorkspace(apiUrl, { wallet = false } = {}) {
         // (api-client.js: `if (this.credentials?.accessToken) return;`), so the ONLY network
         // hit a tools/call makes is the actual command POST — keeping the fixture deterministic.
         // Zeroed address/signature: no real identity, nothing that touches account state.
-        fs.writeFileSync(path.join(dir, '.descix/wallet.json'), JSON.stringify({
-            userId: 'origin-stamp-harness-not-a-real-user',
+        fs.writeFileSync(path.join(dir, '.descix/wallet.json'), JSON.stringify(setCredentialBlock({
             walletAddress: '0x0000000000000000000000000000000000000000',
             signature: '0x' + '00'.repeat(65),
+        }, apiUrl, {
+            userId: 'origin-stamp-harness-not-a-real-user',
             sessionToken: 'harness-fake-session-token',
-        }));
+        })));
     }
     return dir;
 }

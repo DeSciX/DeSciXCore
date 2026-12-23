@@ -79,7 +79,7 @@ const FIRST_CONTACT_SCRIPT = Object.freeze([
                 'Show me my DeSciX communities, credits, and token balances.',
                 'Build me a token-economy dashboard from my DeSciX data — interesting projects, community stats, airdrops, and my referral link.',
                 'What token-earning opportunities do I have right now?',
-                'Contribute my own documents: create my personal doc home and pull in a Drive file I have shared to dip@descix.net.',
+                'Contribute my own documents: create my personal doc home and pull in a Drive file I have shared with DeSciX.',
             ]),
             quantum_computing: Object.freeze([
                 'Show me the QFT vs Willsch (Mathematics 2023) replication and verify it headlessly via npm.',
@@ -211,8 +211,8 @@ export const DESCIX_SETUP_PLAYBOOK = Object.freeze({
             Object.freeze({
                 name: 'pull_drive_file_to_my_kb',
                 invoke_via: 'execute_remote_command',
-                params: Object.freeze({ community_id: 'daita', drive_file_id: '<id of a Drive file you shared to dip@descix.net>', doc_class: 'primary-source' }),
-                does: "Share a Drive file with dip@descix.net, then pass its file id: it exports the text to GCS and vectorizes it into your personal KB (canonical 4-part chunk scheme), searchable immediately. Idempotent on the Drive file id. Does NOT use the admin-gated add_ipdoc.",
+                params: Object.freeze({ community_id: 'daita', drive_file_id: '<id of a Drive file you shared with DeSciX>', doc_class: 'primary-source' }),
+                does: "Share a Drive file with the DeSciX Drive share address (the access error of the pull names it), then pass its file id: it exports the text to GCS and vectorizes it into your personal KB (canonical 4-part chunk scheme), searchable immediately. Idempotent on the Drive file id. Does NOT use the admin-gated add_ipdoc.",
             }),
             Object.freeze({
                 name: 'list_my_docs',
@@ -222,7 +222,7 @@ export const DESCIX_SETUP_PLAYBOOK = Object.freeze({
             }),
         ]),
         retrieval: "After ingest, query with query_knowledge_base({ app_id: '{community}-{your_uid}', kb_id: '<your_uid>', query, file_filter }) or fuse KBs with kb_ids[]; ask_question_to_app answers from them.",
-        note: 'Sharing to dip@descix.net (Viewer is enough) is how DeSciX reads the file. Ask the user before ingesting.',
+        note: 'Sharing to the DeSciX Drive share address (Viewer is enough; the access error of the pull names it) is how DeSciX reads the file. Ask the user before ingesting.',
     }),
     knowledge: Object.freeze([
         Object.freeze({
@@ -267,23 +267,22 @@ export const DESCIX_SETUP_PLAYBOOK = Object.freeze({
  * On a CLI release:
  *   1. Move DEVELOPER_PLAYBOOK_CLI_VERSION to the new version.
  *   2. Re-check every step's verbs and flags against descix-cli/bin/descix.js at the new tag.
- *   3. Re-measure first the publish_site sentence that a missing manifest source path is skipped
- *      without a warning and its server files removed: it describes a defect, and it becomes false
- *      when that defect is fixed. The fix is @descix/cli 5.1.0: from that pin on, site upload
- *      refuses, naming each with a non-zero exit, a missing source path, a literal include entry
- *      (no glob magic) that matches no file, a source path that is a symbolic link, any symbolic
- *      link inside a source that no exclude matches, and a manifest that supplies no file at all; an empty source and a glob include that matches nothing are each
+ *   3. Re-measure the publish_site refusal sentence against descix-cli/lib/core/SiteWalker.js at
+ *      the new tag. Since 5.1.0 site upload refuses, naming each with a non-zero exit, a missing
+ *      source path, a literal include entry (no glob magic) that matches no file, a source path
+ *      that is a symbolic link, any symbolic link inside a source that no exclude matches, and an
+ *      upload of zero files; an empty source and a glob include that matches nothing are each
  *      printed; --dry-run skips the build, so a build-output source is refused there until built.
  *   4. Bump `version` below.
  */
-export const DEVELOPER_PLAYBOOK_CLI_VERSION = '5.0.0';
+export const DEVELOPER_PLAYBOOK_CLI_VERSION = '6.0.0';
 
 /** `npx -y -p @descix/cli@<pinned> descix <args>` — the only place the playbook spells the CLI. */
 const playbookCli = (args) => `npx -y -p @descix/cli@${DEVELOPER_PLAYBOOK_CLI_VERSION} descix ${args}`;
 
 export const DESCIX_DEVELOPER_PLAYBOOK = Object.freeze({
     kind: 'descix_developer_playbook',
-    version: '2026-11-18.1',
+    version: '2026-12-23.1',
     audience: 'A developer who wants to BUILD on DeSciX. For a researcher who wants to read and ask, use the setup playbook instead.',
     surface_note: 'Written for Claude Code, the supported preview surface. The CLI is identical everywhere; only the connector registration differs by client.',
     script: Object.freeze([
@@ -309,7 +308,7 @@ export const DESCIX_DEVELOPER_PLAYBOOK = Object.freeze({
         }),
         Object.freeze({
             step: 'publish_site',
-            do: `app init wrote the site manifest .descix/manifests/site.json naming site/ (sources: [{ "path": "site" }], buildCommand: null); site upload publishes what it names, each source's files at the site root, and ignores -p. If the app has a build step, set that source's path to the build output (relative to the app root) and buildCommand to the build command: site upload runs it in the app root before uploading, but not on --dry-run, which lists what is on disk now, so build first. Run \`${playbookCli('site upload -a <issued id> --dry-run')}\`, read the "Would remove" list, then run the same command without --dry-run. The upload REPLACES the served site and refuses private files. A manifest source path that does not exist is skipped without a warning, and the server files it used to supply are removed. Only a repo with no site manifest uses -p <dir>, which defaults to ./site under the current directory. Then verify what is actually served, not what was uploaded.`,
+            do: `app init wrote the site manifest .descix/manifests/site.json naming site/ (sources: [{ "path": "site" }], buildCommand: null); site upload publishes what it names, each source's files at the site root, and ignores -p. If the app has a build step, set that source's path to the build output (relative to the app root) and buildCommand to the build command: site upload runs it in the app root before uploading, but not on --dry-run, which lists what is on disk now, so build first. Run \`${playbookCli('site upload -a <issued id> --dry-run')}\`, read the "Would remove" list, then run the same command without --dry-run. The upload REPLACES the served site and refuses private files. site upload refuses, with a non-zero exit and nothing uploaded, a manifest source path that does not exist, a literal include entry that matches no file, a source path that is a symbolic link, any symbolic link inside a source that no exclude matches, and an upload of zero files. Only a repo with no site manifest uses -p <dir>, which defaults to ./site under the current directory. Then verify what is actually served, not what was uploaded.`,
         }),
         Object.freeze({
             step: 'take_site_down',

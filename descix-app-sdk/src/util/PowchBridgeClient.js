@@ -31,6 +31,31 @@ const TAB_IDS = {
   ACTIVITY: 'activity',
 };
 
+/**
+ * Powch renders brand.logo on ITS origin, so a host-relative path ('/logo.png') would resolve
+ * against the wallet and 404. The bridge is the one owner of that rule: the logo goes out as an
+ * absolute URL on the host page's origin. A value that cannot be parsed is refused, never sent raw.
+ */
+function resolveBrandLogo(logo) {
+  if (logo === undefined || logo === null || logo === '') return null;
+  if (typeof logo !== 'string') {
+    throw new Error(`PowchBridgeClient: brand.logo must be a string URL or path, got ${typeof logo} ${JSON.stringify(logo)}`);
+  }
+  try {
+    // An absolute URL needs no host origin; a relative one resolves against it.
+    return new URL(logo).href;
+  } catch { /* relative or unparseable: resolve against the host origin below */ }
+  const origin = typeof location !== 'undefined' ? location.origin : undefined;
+  if (!origin || origin === 'null') {
+    throw new Error(`PowchBridgeClient: brand.logo ${JSON.stringify(logo)} is relative, but there is no host origin to resolve it against (no location, or an opaque origin); pass an absolute URL`);
+  }
+  try {
+    return new URL(logo, origin).href;
+  } catch {
+    throw new Error(`PowchBridgeClient: brand.logo ${JSON.stringify(logo)} is not a URL; pass an absolute URL or a path on the host origin`);
+  }
+}
+
 export class PowchBridgeClient {
   constructor(config = {}) {
     // Where the wallet lives — one owner, no default. `this.origin` is the value
@@ -38,10 +63,17 @@ export class PowchBridgeClient {
     // also mean trusting a guessed origin.
     this.bridgeUrl = requirePowchUrl(config.bridgeUrl, 'PowchBridgeClient');
     this.origin = new URL(this.bridgeUrl).origin;
-    this.brand = config.brand
-      ? { name: config.brand.name ?? 'This site', logo: config.brand.logo ?? null }
-      : { name: 'This site', logo: null };
+    this.brand = {
+      name: config.brand?.name ?? 'This site',
+      logo: resolveBrandLogo(config.brand?.logo),
+    };
     this.getApi = config.getApi || null;
+    // The community the shell names on a sign-in (POWCH_LOGIN `communityId`), read at send time
+    // from its owner (../powch/shellCommunity.js, wired by PowchBridgeProvider). Absent: no field.
+    if (config.getCommunityId !== undefined && typeof config.getCommunityId !== 'function') {
+      throw new Error('PowchBridgeClient: getCommunityId must be a function returning the shell app\'s community id or null');
+    }
+    this.getCommunityId = config.getCommunityId || null;
     this.requestTimeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
     this.iframe = null;
@@ -388,9 +420,32 @@ export class PowchBridgeClient {
     }
   }
 
+  /**
+   * A sign-in's payload: the caller's options plus `communityId`, the shell app's community
+   * (getCommunityId), which Powch's first-run walkthrough shows. The shell owns that field: a
+   * caller that names one is refused. No community: the field is omitted.
+   */
+  _signInPayload(options) {
+    if (Object.prototype.hasOwnProperty.call(options, 'communityId')) {
+      throw new Error('PowchBridgeClient: a sign-in may not name communityId; the shell sends its bound app\'s community itself');
+    }
+    const communityId = this.getCommunityId ? this.getCommunityId() : null;
+    return communityId === null || communityId === undefined ? options : { ...options, communityId };
+  }
+
+  _signIn(options) {
+    let payload;
+    try {
+      payload = this._signInPayload(options);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this._sendRequest('POWCH_LOGIN', payload);
+  }
+
   // --- API Methods ---
   login(options = {}) {
-    return this._sendRequest('POWCH_LOGIN', options);
+    return this._signIn(options);
   }
 
   logout() {
@@ -416,9 +471,9 @@ export class PowchBridgeClient {
       (Array.isArray(options.require) &&
         options.require.some((r) => typeof r === 'string' && r.includes('wallet')));
     if (hasRegisterDeSciX || requiresIdentity) {
-      return this._sendRequest('POWCH_LOGIN', options);
+      return this._signIn(options);
     }
-    return isWalletOnly ? this._sendRequest('POWCH_CONNECT_WALLET', options) : this._sendRequest('POWCH_LOGIN', options);
+    return isWalletOnly ? this._sendRequest('POWCH_CONNECT_WALLET', options) : this._signIn(options);
   }
 
   connectWallet(options = {}) {

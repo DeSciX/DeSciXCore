@@ -1,4 +1,16 @@
 {
+  "app access grant": [
+    "grant_app_access"
+  ],
+  "app access list": [
+    "list_app_access"
+  ],
+  "app access me": [
+    "get_my_app_access"
+  ],
+  "app access revoke": [
+    "revoke_app_access"
+  ],
   "app delete": [
     "delete_app"
   ],
@@ -34,6 +46,9 @@
   "app set-default-model": [
     "clear_app_default_model",
     "set_app_default_model"
+  ],
+  "app set-invite-only": [
+    "update_app"
   ],
   "app set-listed": [
     "update_app"
@@ -197,9 +212,7 @@
     "sync_auto_purchases",
     "update_community_metadata"
   ],
-  "reconnect": [
-    "reconnect_by_wallet"
-  ],
+  "reconnect": [],
   "referral create": [
     "generate_referral_code"
   ],

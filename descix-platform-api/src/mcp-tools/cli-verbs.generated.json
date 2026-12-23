@@ -1,5 +1,87 @@
 [
   {
+    "verbPath": "app access grant",
+    "description": "App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): grant an email access to an app. The grant becomes active when a signed-in user with that verified email next uses the app. On an invite-only app one invite email is sent; on any other app none is. A recorded grant always exits 0: an invite email that was refused (rate limit) or failed is reported on stderr (retry it with --resend)",
+    "arguments": [],
+    "options": [
+      {
+        "flags": "-a, --app <id>",
+        "description": "App ID",
+        "required": true
+      },
+      {
+        "flags": "--email <addr>",
+        "description": "The email address to invite",
+        "required": true
+      },
+      {
+        "flags": "--resend",
+        "description": "Send the invite email again to an address that already holds a pending or active grant",
+        "required": false
+      }
+    ],
+    "runbookAnchor": null
+  },
+  {
+    "verbPath": "app access list",
+    "description": "App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): list the access grants on an app (one row per grant, showing the fields the backend returns; a link grant shows no email)",
+    "arguments": [],
+    "options": [
+      {
+        "flags": "-a, --app <id>",
+        "description": "App ID",
+        "required": true
+      },
+      {
+        "flags": "--json",
+        "description": "Print the server's { app_id, grants } object unchanged (for scripting)",
+        "required": false
+      }
+    ],
+    "runbookAnchor": null
+  },
+  {
+    "verbPath": "app access me",
+    "description": "Any signed-in user: your own access to an app (may_enter, and every field the server reports with it), as the server returns it",
+    "arguments": [],
+    "options": [
+      {
+        "flags": "-a, --app <id>",
+        "description": "App ID",
+        "required": true
+      },
+      {
+        "flags": "--json",
+        "description": "Print the server's object unchanged (for scripting)",
+        "required": false
+      }
+    ],
+    "runbookAnchor": null
+  },
+  {
+    "verbPath": "app access revoke",
+    "description": "App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): revoke an access grant on an app, named by exactly one of --email (an email grant) or --grant-id (any grant, including one made by an invite link, as `descix app access list` shows it); it takes effect on the holder's next call. A backend without member invite links refuses --grant-id with INVALID_PARAMS",
+    "arguments": [],
+    "options": [
+      {
+        "flags": "-a, --app <id>",
+        "description": "App ID",
+        "required": true
+      },
+      {
+        "flags": "--email <addr>",
+        "description": "The email address whose grant to revoke (not with --grant-id)",
+        "required": false
+      },
+      {
+        "flags": "--grant-id <id>",
+        "description": "The grant_id to revoke, from `descix app access list` (not with --email)",
+        "required": false
+      }
+    ],
+    "runbookAnchor": null
+  },
+  {
     "verbPath": "app delete",
     "description": "Delete an app with full cascade cleanup (Pinecone, GCS, Firestore, Products)",
     "arguments": [],
@@ -67,7 +149,7 @@
   },
   {
     "verbPath": "app invite",
-    "description": "Generate invite links to share your app",
+    "description": "Generate invite links to share your app (an invite-only app is refused 409 APP_INVITE_ONLY: invite by email with `descix app access grant`)",
     "arguments": [],
     "options": [
       {
@@ -393,6 +475,26 @@
         "flags": "--clear",
         "description": "Delete App.default_app_model via FieldValue.delete() (resets to platform-default inheritance)",
         "required": false
+      }
+    ],
+    "runbookAnchor": null
+  },
+  {
+    "verbPath": "app set-invite-only",
+    "description": "App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): make an app invite-only or not. true: only app admins and the addresses granted with `descix app access grant` may enter the app (its pages stay public); false: entry follows the app's usual rules. Needs a backend with app-level invites; an older backend refuses it with INVALID_PARAMS (unknown parameter invite_only).",
+    "arguments": [
+      {
+        "name": "state",
+        "required": true,
+        "variadic": false,
+        "description": "true or false; any other value is refused"
+      }
+    ],
+    "options": [
+      {
+        "flags": "-a, --app <id>",
+        "description": "App ID",
+        "required": true
       }
     ],
     "runbookAnchor": null
@@ -1522,7 +1624,12 @@
       },
       {
         "flags": "--no-oauth",
-        "description": "Skip the OAuth long-lived token leg (wallet-signature login only)",
+        "description": "Skip the OAuth login leg (refused unless --accept-no-renewal is also given: the session then cannot renew)",
+        "required": false
+      },
+      {
+        "flags": "--accept-no-renewal",
+        "description": "With --no-oauth: acknowledge that the session cannot renew and a new descix login is needed when it ends",
         "required": false
       },
       {
@@ -1776,7 +1883,7 @@
   },
   {
     "verbPath": "reconnect",
-    "description": "Reconnect using saved wallet credentials",
+    "description": "Renew the session now from your OAuth login (no browser, no wallet signature)",
     "arguments": [],
     "options": [],
     "runbookAnchor": null
