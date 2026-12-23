@@ -14,6 +14,10 @@ import {
     operatorEmailRuleForAddress,
     operatorEmailRulePrefixes,
     assertOperatorTarget,
+    OneTimeListGuard,
+    OPERATOR_ONE_TIME_LIST_NAMES,
+    normalizeOperatorAccountRule,
+    operatorAccountVerdict,
 } from '../src/index.js';
 
 /** The operator rule (a local operator app's fixture): operator or operator+<tag> at three domains. */
@@ -82,4 +86,51 @@ test('rule: the invalid-rule refusal shows a neutral example shape (no real addr
         assert.ok(e.message.includes("Shape: { localPart: 'operator', plusAddressing: true, domains: ['example.org'] }"), e.message);
         return true;
     });
+});
+
+// ------------------------------------------------------------------------- THE operator account rule
+
+test('account rule: the email form is the email rule unchanged, and its verdict is operatorEmailAllowed (verified email, or an email-keyed id)', () => {
+    const rule = normalizeOperatorAccountRule(CEO_RULE, { env: 'dev' });
+    assert.equal(rule.kind, 'email');
+    assert.deepEqual(rule.email, normalizeOperatorEmailRule(CEO_RULE));
+    const view = (o) => ({ accountId: 'QWNjdA', verifiedEmail: null, emailKeyed: false, createdAt: '2026-01-01T00:00:00.000Z', ...o });
+    for (const address of ['operator@example.org', 'operator+x@example.com', 'operators@example.org', 'bob@example.org']) {
+        assert.equal(operatorAccountVerdict(rule, view({ verifiedEmail: address })) === null, operatorEmailAllowed(rule.email, address), address);
+    }
+    assert.equal(operatorAccountVerdict(rule, view({ accountId: 'operator@example.org', emailKeyed: true })), null);
+    assert.equal(operatorAccountVerdict(rule, view({})).guard, 'not_in_email_rule');
+    for (const bad of [undefined, null, {}, { localPart: 'operator' }, { ...CEO_RULE, oneTimeList: 'x' }]) {
+        assert.throws(() => normalizeOperatorAccountRule(bad, { env: 'dev' }), refusedWith(OperatorGuardRefusal.RULE_INVALID), JSON.stringify(bad));
+    }
+    assert.throws(() => operatorAccountVerdict({ kind: 'email', email: rule.email }, view({})), refusedWith(OperatorGuardRefusal.RULE_INVALID), 'a hand-built rule is refused');
+});
+
+test('account rule: the one-time list judges id, server createTime and the recorded email, in that order', () => {
+    const [name] = OPERATOR_ONE_TIME_LIST_NAMES;
+    const rule = normalizeOperatorAccountRule({ oneTimeList: name }, { env: 'prod' });
+    const [noEmail] = rule.accounts.filter((a) => a.verifiedEmail === null);
+    const [withEmail] = rule.accounts.filter((a) => a.verifiedEmail !== null);
+    const at = '2026-11-15T20:40:00.000Z';
+    const v = (a, o = {}) => operatorAccountVerdict(rule, { accountId: a.accountId, verifiedEmail: a.verifiedEmail, emailKeyed: false, createdAt: at, ...o });
+    assert.equal(v(noEmail), null);
+    assert.equal(v(withEmail), null);
+    assert.equal(v({ accountId: 'Tm90TGlzdGVk', verifiedEmail: null }).guard, OneTimeListGuard.NOT_LISTED);
+    for (const createdAt of [null, undefined, '', 'yesterday', '2026-11-15T20:40:00', 1763239200000]) {
+        assert.equal(v(noEmail, { createdAt }).guard, OneTimeListGuard.CREATED_UNKNOWN, String(createdAt));
+    }
+    assert.equal(v(noEmail, { createdAt: '2026-11-15T20:28:59.999Z' }).guard, OneTimeListGuard.CREATED_OUTSIDE_WINDOW);
+    assert.equal(v(noEmail, { createdAt: '2026-11-15T20:50:00.000Z' }).guard, OneTimeListGuard.CREATED_OUTSIDE_WINDOW);
+    assert.equal(v(noEmail, { verifiedEmail: 'operator@example.org' }).guard, OneTimeListGuard.EMAIL_MISMATCH);
+    assert.equal(v(withEmail, { verifiedEmail: null }).guard, OneTimeListGuard.EMAIL_MISMATCH);
+    assert.equal(v(withEmail, { emailKeyed: true }).guard, OneTimeListGuard.EMAIL_MISMATCH);
+    assert.ok(Object.isFrozen(rule.accounts) && rule.accounts.every(Object.isFrozen), 'the list cannot be edited at run time');
+});
+
+// Removed after the 2026-11 cleanup run: this test fails while the one-time list is still in the code after 2026-12-15.
+test('the one-time list is deleted from the code after the 2026-11 cleanup run (fails after 2026-12-15 while it remains)', () => {
+    const DEADLINE = Date.parse('2026-12-15T00:00:00Z');
+    if (Date.now() >= DEADLINE) {
+        assert.deepEqual(OPERATOR_ONE_TIME_LIST_NAMES, [], 'the 2026-11 cleanup run is over: delete ONE_TIME_LISTS, the oneTimeList rule form, ACCOUNT_ONE_TIME_LIST_GUARD and these tests');
+    }
 });

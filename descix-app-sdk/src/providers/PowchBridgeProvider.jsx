@@ -11,6 +11,8 @@ import React, { useRef, useEffect, useMemo } from 'react';
 import { PowchBridgeClient } from '../util/PowchBridgeClient';
 import { requirePowchUrl } from '../powch/powchOrigin.js';
 import { Api } from '../util/api';
+import { AppData } from '../util/AppData';
+import { shellCommunityId } from '../powch/shellCommunity.js';
 
 export function usePowchBridge() {
   const ctx = React.useContext(PowchBridgeContext);
@@ -39,6 +41,8 @@ export function PowchBridgeProvider({ children, config = {} }) {
       bridgeUrl,
       brand: { name: brandName, logo: brandLogo },
       getApi: () => Api,
+      // The bound app's community, named on every sign-in (Powch's first-run walkthrough shows it).
+      getCommunityId: () => shellCommunityId(AppData),
     });
     bridgeRef.current = client;
     return client;

@@ -36,3 +36,4 @@ export { CHAT_CONTEXT, CHAT_CONTEXT_DATA, CHAT_SCRIPT_API, CHAT_CONTEXT_OUTCOMES
 export * as pendingIntent from './util/pendingIntent.js';
 export * as shareLink from './util/shareLink.js';
 export { PENDING_INTENT_KINDS, PENDING_INTENT_STATUS, createIntentResumer } from './util/pendingIntent.js';
+export { APPROVAL_PAGE, APPROVAL_PAGES, APPROVAL_PAGE_PATHS, shellIntentPage } from './util/approvalPages.js';

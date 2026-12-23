@@ -113,6 +113,10 @@ const share = parseShareJson(text); // the full bag, absent optional fields null
 
 The edge copies it into the app binding (`/__descix/app-binding.json`, `defaultView`) on `{app}.descix.net` (PROD; `{app}.{env}.descix.net` on dev and demo), and `descix serve` does the same from a static site's `share.json` (a site served by a dev server, `site.port`, is not read; the serve banner's `First view:` line says which applied). The shell seeds its view from the binding (`initialViewFor(binding)`) before it renders your app, so there is no SplitView frame first. The app may still change the view at any time with `DeSciX.view.set` or `requestView`. On the store (descix.net) no binding is served and the shell starts in `SplitView`.
 
+### Sign-in names your app's community
+
+Inside an AppShell that is showing your app standalone (on its own host, `{app}.descix.net` or a custom domain, or under `descix serve`), every Powch sign-in the shell sends (`bridge.login`, `DeSciX.powch.login`, an embedded `PowchClient.auth`, the chat's sign-in, and `bridge.request` when it routes to `POWCH_LOGIN`) carries `communityId`: your app's community. Powch's first-run walkthrough shows that community on its Buy with Card step; no consent, entitlement or signing step reads it. The field is omitted on the store (descix.net), and on a standalone page until the shell has loaded your app's record (the app binding names the app, not its community). The shell owns the field: a sign-in whose options name `communityId` is refused. A wallet-only request (`POWCH_CONNECT_WALLET`) does not carry it. A standalone `PowchClient` with its own Powch iframe (no shell) sends only what you pass to `auth(options)`.
+
 ### PowchClient (Third-Party Sites)
 
 ```js
@@ -147,6 +151,151 @@ status 1), with `{ status: 'OK', message: { status: 'confirmed', txHash, gasUsed
 | other 4xx: nothing was sent | `err.status`, `err.code`, `err.data` | none |
 
 Look a hash up before signing again; never re-sign a transaction whose outcome is unknown.
+
+### Records your hosted service owns
+
+App records (`app_records_*`, `app_record_entry_*`) have no per-user isolation: a user entitled to
+your app may read and write every record of it. When a record belongs to one user, keep it behind
+your hosted service and let the page reach it only through the service's own commands.
+
+**Who may call the record commands.** This is the sentence each of the eight commands publishes:
+
+> WHO MAY CALL: (1) the app's OWN service account, for its own app only: its derived Google service account presenting a Google OIDC ID token minted for the platform's apifront URL (for example https://descix.net/apifront), with no user session (createServicePrincipalClient from @descix/cloud-core/service-principal); any other app_id is refused 403 APP_PRINCIPAL_APP_MISMATCH, and a typed table (rows users write as themselves) 403 SERVICE_PRINCIPAL_TYPED_TABLE; (2) a platform admin; (3) a signed-in user entitled to the app (on an invite-only app, a user it lets in). Being a community manager does not by itself admit a user who is not entitled to the app. RECORDS_SERVICE_ONLY: when the app's update_app switch records_service_only is true, a signed-in user must ALSO be an admin of the app under strict ownership (its owner, an app group admin, the community owner or a manager, or a platform admin), or is refused 403 RECORDS_SERVICE_ONLY.
+
+**The service calls the records as itself.** On Cloud Run your service runs as the account the
+platform derives for your app, and `createServicePrincipalClient` from
+`@descix/cloud-core/service-principal` (`@descix/cloud-core` 2.2.0 or later) calls `/apifront` with
+that account's Google ID token and nothing else: no user session, no wallet. It refuses, before
+sending anything, `params` that carry `user_id`, `access_token` or `service_account`
+(`SERVICE_PRINCIPAL_PARAM_REFUSED`).
+
+**The page cannot go around it.** An admin of the app turns the switch on once:
+
+```js
+await DeSciX.call('update_app', { app_id: 'daita-notes', records_service_only: true });
+```
+
+From the next request, every signed-in user who is not an admin of `daita-notes` is refused
+`403 RECORDS_SERVICE_ONLY` on every record command.
+
+**Where `coreApiUrl` comes from.** It comes from platform config, `CORE_API_URL`, never from request
+input. It is the apifront URL of the environment the service is deployed to, in that environment's
+own file next to `defaults-config.json`:
+
+| File | `CORE_API_URL` |
+|---|---|
+| `microservice/defaults-config-prod.json` | `https://descix.net/apifront` |
+| `microservice/defaults-config-demo.json` | `https://demo.descix.net/apifront` |
+| `microservice/defaults-config-dev.json` | `https://dev.descix.net/apifront` |
+
+`descix microservice init` writes these three files. A service scaffolded before `@descix/cli`
+6.0.0 has only `defaults-config-dev.json` and a `CORE_API_URL` of `https://localhost:4000/apifront`
+in `defaults-config.json`: add `CORE_API_URL` to each per-environment file with the value above, and
+delete it from `defaults-config.json`, so an environment without its own value fails at the first
+call instead of calling localhost. The deploy bundles only the deployed environment's file. The
+client accepts https only, except `localhost` and `127.0.0.1`, and only a URL already in normalized
+form (lowercase host, no default port, no trailing slash).
+
+**Worked example.** The app `daita-notes` keeps one note per user in the record collection `notes`,
+keyed by the platform user id. The id comes from the signed `_descix` context the platform attaches
+to every call it proxies to your service (verified by `mountMeshApi` before your handler runs);
+never from a parameter, which the caller chooses.
+
+`microservice/services/commandHandlers/notesCommands.js` (list `notes_save` and `notes_mine` in the
+scaffold's `commandRegistry` in `services/apiFront.js` and in `manifest.json`):
+
+```js
+import { createServicePrincipalClient } from '@descix/cloud-core/service-principal';
+import { getCloudConfig } from '@descix/cloud-core';
+
+const APP_ID = 'daita-notes';
+const KB_ID = 'notes';
+
+let platform = null;
+function records() {
+  // CORE_API_URL: https://descix.net/apifront from defaults-config-prod.json on PROD.
+  platform = platform || createServicePrincipalClient({ coreApiUrl: getCloudConfig().CORE_API_URL });
+  return platform;
+}
+
+const refuse = (code, statusCode, message) => ({ status: 'ERROR', code, statusCode, message });
+
+// What a user is told for a platform refusal the service expects. The platform's own message is
+// never forwarded: it names the service account and the project. Anything not listed is thrown.
+const USER_FACING = Object.freeze({
+  RECORDS_SERVICE_ONLY: [403, 'Notes are kept by this app\'s service.'],
+  APP_PRINCIPAL_APP_MISMATCH: [500, 'Notes are unavailable right now.'],
+  SERVICE_PRINCIPAL_TYPED_TABLE: [500, 'Notes are unavailable right now.'],
+});
+
+function answerRefusal(err) {
+  const known = Object.hasOwn(USER_FACING, err?.code) ? USER_FACING[err.code] : null;
+  if (!known) throw err;
+  console.error(`[notes] platform refused: ${err.code} (HTTP ${err.httpStatus})`);
+  return refuse(err.code, known[0], known[1]);
+}
+
+export const commands = {
+  // notes_save { text } -> writes the caller's own row, and only that row.
+  notes_save: async (params) => {
+    const userId = params._descix?.user?.id;
+    if (typeof userId !== 'string' || !userId) return refuse('SIGN_IN_REQUIRED', 401, 'Sign in to keep a note.');
+    if (typeof params.text !== 'string' || params.text.length > 4000) {
+      return refuse('BAD_REQUEST', 400, 'text must be a string of at most 4000 characters.');
+    }
+    try {
+      const put = await records().invoke('app_records_put', {
+        app_id: APP_ID, kb_id: KB_ID, records: [{ file_id: userId, text: params.text }],
+      });
+      return { status: 'OK', message: { saved: true, content_sha256: put.content_sha256 } };
+    } catch (err) {
+      return answerRefusal(err);
+    }
+  },
+
+  // notes_mine {} -> the caller's own row; never another user's.
+  notes_mine: async (params) => {
+    const userId = params._descix?.user?.id;
+    if (typeof userId !== 'string' || !userId) return refuse('SIGN_IN_REQUIRED', 401, 'Sign in to read your note.');
+    try {
+      const got = await records().invoke('app_records_get', { app_id: APP_ID, kb_id: KB_ID, file_ids: [userId] });
+      const row = got.records.find((r) => r.file_id === userId);
+      return { status: 'OK', message: { text: row ? row.text : null } };
+    } catch (err) {
+      return answerRefusal(err);
+    }
+  },
+};
+```
+
+The page calls only the service's commands:
+
+```js
+await DeSciX.call('notes_save', { text: 'first note' });
+const reply = await DeSciX.call('notes_mine', {}); // the platform's whole reply
+const text = reply.message.text;                   // 'first note'
+```
+
+**What `invoke` rejects with.** Every rejection carries `code`:
+
+| Error | `code` | When |
+|---|---|---|
+| `ServicePrincipalCallError` (`httpStatus`, `message`) | the platform's own, e.g. `RECORDS_SERVICE_ONLY`, `APP_PRINCIPAL_APP_MISMATCH`, `SERVICE_PRINCIPAL_TYPED_TABLE` | the platform refused |
+| `ServicePrincipalCallError` | `SERVICE_PRINCIPAL_NON_JSON_REPLY` | the reply was not JSON |
+| `ServicePrincipalCallError` | `SERVICE_PRINCIPAL_REDIRECT_REFUSED` | the platform answered a redirect; redirects are never followed |
+| `ServicePrincipalTransportError` (`origin`, `cause`) | `SERVICE_PRINCIPAL_TRANSPORT_FAILED` | no reply: the platform could not be reached, or the connection broke |
+| `ServicePrincipalTransportError` | `SERVICE_PRINCIPAL_CALL_TIMEOUT` | no complete reply within `SERVICE_PRINCIPAL_CALL_TIMEOUT_MS` (30000), or the client's own `timeoutMs`; a write's outcome is unknown |
+| `ServicePrincipalConfigError` | `SERVICE_IDENTITY_UNAVAILABLE` | no Google ID token can be minted here; nothing was sent |
+| `ServicePrincipalConfigError` | `SERVICE_PRINCIPAL_PARAM_REFUSED` | `params` carried `user_id`, `access_token` or `service_account`; nothing was sent |
+
+`createServicePrincipalClient` itself throws `ServicePrincipalConfigError`
+`SERVICE_PRINCIPAL_API_URL_INVALID` for a missing or malformed `coreApiUrl`.
+
+**Off the platform there is no service identity.** Under `descix serve` on a developer machine
+Google will not mint an ID token for your user credentials, so every call rejects with
+`SERVICE_IDENTITY_UNAVAILABLE` and nothing is sent; there is no wallet or session fallback. The
+record calls run from the deployed service; unit tests inject `identityHeaderProvider` and
+`fetchImpl`.
 
 ## Dependencies
 

@@ -14,8 +14,9 @@ import { createSetAppEvent } from './util/appEvent.js';
 import { useDeSciXBridge } from './hooks/useDeSciXBridge';
 import { seedView } from './util/appView.js';
 import { peek as peekPendingIntent, createIntentResumer, PENDING_INTENT_STATUS } from './util/pendingIntent.js';
-import { captureShellIntentFromLocation, SHELL_INTENT_HANDLERS } from './util/shellIntents.js';
+import { captureShellIntentFromLocation, refuseShellIntentInAppMode, shellIntentPage, SHELL_INTENT_HANDLERS } from './util/shellIntents.js';
 import { handleSessionExpired } from './util/sessionExpiry.js';
+import { heldInviteParams, redactedForLog } from './util/appInvite.js';
 import { capturePendingRef, claimPendingRef, webPageMintParams, requireShareUrl, CLAIM_OUTCOMES } from './util/shareLink.js';
 
 
@@ -31,6 +32,7 @@ const DISCORD_LAUNCH_PARAM = 'custom_id';
  * shell's origin (it survives the Powch sign-in), and removed from the address bar.
  */
 function captureShareLinkAtMount() {
+  heldInviteParams(); // the member invite leaves the URL first (util/appInvite.js); the frame gets it from the hold
   const { cleanUrl } = capturePendingRef(window.location, window.sessionStorage);
   if (cleanUrl) window.history.replaceState(window.history.state, '', cleanUrl);
 }
@@ -264,7 +266,7 @@ export const AppProvider = ({ children }) => {
 
         case AppContextEvent.SDK_READY:
           // SDK is present, but we route to SDK_CHECKED for unified auth/route logic
-          console.log("AppContext: SDK_READY, proceeding to SDK_CHECKED.", payload);
+          console.log("AppContext: SDK_READY, proceeding to SDK_CHECKED.", redactedForLog(payload)); // the frame url carries the invite
 
           // Handle isolated Standalone App Modes (like Powch or white-label apps)
           if (payload?.mode === 'STANDALONE_APP') {
@@ -280,6 +282,8 @@ export const AppProvider = ({ children }) => {
             // app surface's first render is already the declared view. An invalid defaultView
             // throws here, into this state machine's ERROR state.
             seedView(AppData.appModeConfig);
+            // A shell bound to one app takes no /device, /connect or ?code= link: it says where to approve instead.
+            refuseShellIntentInAppMode(window.location, payload.appId);
 
             setAppState(AppContextState.READY);
             triggerViewChange(AppContextView.STANDALONE_APP);
@@ -580,7 +584,7 @@ export const AppProvider = ({ children }) => {
       const path = window.location.pathname;
 
       // Exclude reserved routes (the pending-intent links, util/shellIntents.js)
-      if (path.startsWith('/device') || path.startsWith('/connect')) {
+      if (shellIntentPage(path)) {
         return;
       }
 

@@ -41,8 +41,7 @@ This document audits all keys in [docs/secret.example.json](../secret.example.js
 | **DEFAULT_EMBEDDINGS_MODEL** | Embeddings model name | — | Deprecated (no .js usage) |
 | **GEMINI_CACHE_STORAGE_SUBBUCKET** | GCS subpath for Gemini cache | googleStorageService, communityManagement, geminiAPI | Active |
 | **PROJECT_ID** | GCP project ID | googleStorageService (Document AI processor) | Active |
-| **DESCIX_ROUTER_COMMUNITY_MANAGER** | Router community manager email | communityManagement, appCommands, deviceAuthHandlers, googleStorageService, many | Active |
-| **DESCIX_SUPER_USER** | Super user for impersonation | googleGroupsService.js | Active |
+| **DESCIX_ROUTER_COMMUNITY_MANAGER** | Router community manager email | none | Removed (no reader in Cloud or Core; Drive acts as the service account) |
 | **DESCIX_ADMIN_GROUP** | Admin group email | adminAlertService, loginWithWallet, bootstrap | Active |
 | **PINECONE_ENVIORNMENT** | Pinecone env (typo: enviornment) | defaults only | Deprecated (Pinecone SDK uses apiKey+index) |
 | **PINECONE_INDEX_NAME** | Pinecone index | pineconeService.js, clearDevData.js, ipStorageUtils | Active |
@@ -73,7 +72,12 @@ This document audits all keys in [docs/secret.example.json](../secret.example.js
 | **HD_WALLET_MNEMONIC** | BIP-39 seed for EVM | hdWalletService.js, Powch paymentService | Active |
 | **BTC_XPUB** | Bitcoin xpub | config-schema dev overrides | Active (GenerateCryptoSecrets) |
 | **DOGE_XPUB** | Dogecoin xpub | config-schema dev overrides | Active (GenerateCryptoSecrets) |
-| **GMAIL_SENDER_EMAIL** | Gmail reply-to | gmailAPI.js | Active |
+| **MAIL_FROM_ADDRESS** | Platform mail sender (SES identity) | platform-api email/config.js | Active |
+| **MAIL_REPLY_TO** | Reply-To (optional) | platform-api email/config.js | Active |
+| **AWS_SES_REGION** | SES region | platform-api email/config.js | Active |
+| **SES_CONFIGURATION_SET** | SES configuration set (optional) | platform-api email/config.js | Active |
+| **AWS_SES_ACCESS_KEY_ID** | SES send-only IAM access key id | platform-api email/config.js | Active (secret) |
+| **AWS_SES_SECRET_ACCESS_KEY** | SES send-only IAM secret | platform-api email/config.js | Active (secret) |
 | **POWCH_RP_ID** | WebAuthn relying party ID | powchService.js, DeSciX_Powch index.js | Active |
 | **POWCH_RP_NAME** | WebAuthn relying party name | powchService.js, DeSciX_Powch index.js | Active |
 | **POWCH_JWT_SECRET** | Powch JWT signing | powchCommands.js, DeSciX_Powch index.js | Active |

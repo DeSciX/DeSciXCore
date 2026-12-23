@@ -6,7 +6,9 @@
  * The rule is the one owner of "which accounts may an operator tool touch": a structured
  * { localPart, plusAddressing, domains } matched against an account's `verified_email` only (the
  * unverified `email` field is never consulted). Required, validated, fail closed: there is no default
- * rule and no unfiltered listing.
+ * rule and no unfiltered listing. The account admin takes THE operator account rule
+ * (normalizeOperatorAccountRule / operatorAccountVerdict): that email rule, or a reviewed one-time list of
+ * account ids selected by name.
  *
  * Pure: no Firestore, no file, no network. A consumer words a guard refusal in its own code table and
  * keeps this error as the cause.
@@ -114,6 +116,119 @@ export function operatorEmailRulePrefixes(rule) {
         throw new OperatorGuardError(OperatorGuardRefusal.RULE_INVALID, 'operatorEmailRulePrefixes needs a rule from normalizeOperatorEmailRule');
     }
     return [`${rule.localPart}@`, ...(rule.plusAddressing ? [`${rule.localPart}+`] : [])];
+}
+
+// ------------------------------------------------------------------ the operator account rule
+
+/** Why the one-time list rule refused one account (a verdict's `guard`). */
+export const OneTimeListGuard = Object.freeze({
+    /** The account id is not in the list. */
+    NOT_LISTED: 'not_listed',
+    /** The account's view carries no server creation time (the USERS doc snapshot's createTime). */
+    CREATED_UNKNOWN: 'created_unknown',
+    /** The USERS doc was created outside the list's window. */
+    CREATED_OUTSIDE_WINDOW: 'created_outside_window',
+    /** The account's verified email is not exactly the one the list records for it (or the list records none). */
+    EMAIL_MISMATCH: 'email_mismatch',
+});
+
+// Removed after the 2026-11 cleanup run (one-time list; tests/operator-one-time-list.test.js fails after 2026-12-15).
+const ONE_TIME_LISTS = Object.freeze({
+    'prod-sdk-test-run-2026-11-15': Object.freeze({
+        env: 'prod',
+        /** USERS doc createTime: from (inclusive) .. until (exclusive). */
+        window: Object.freeze({ from: '2026-11-15T20:29:00.000Z', until: '2026-11-15T20:50:00.000Z' }),
+        /** { accountId (the USERS doc id), verifiedEmail (exact, or null: the account has none) }. */
+        accounts: Object.freeze([
+            ['i8jCBQzu4wdRgqjOy8R5u71LwwohQ2Ho8sIeOKGV174', null],
+            ['ZPb3XYR7NtX1UppETK3Ga5P9rRPAImLC2BYcZVS2D4M', null],
+            ['2Wr5AB-U1dYS4PdSEHvRp8QsHVeqnE0X-fpma3wv5JQ', null],
+            ['LHypPP6sqSHfkZaqjOMGSNnOeSMfwvIjYM4Xv1CxvLY', null],
+            ['-5e2Vp-CnrpwHEah5XcRoyQAm-Kd_T-niPppQ2ktiKI', null],
+            ['n_3z0_NBjqhQfpEYcwUGOHVzg73blyfOCupIS6GSyTE', null],
+            ['BfmAbPYQMawMSpdkVyGdVXeCYhbz9v15ZWD5t5CNl88', 'sdktmwiaqphl@fldubai.com'],
+            ['WRZPkWWtbCcGxIKRpV_Ev-oz2fk26oO5Zwkq9SVllzo', 'sdktmwiasbsm@fldubai.com'],
+            ['h3yTnniwiMQLK3HT2BnexIGXKHyW0MlA7LQfBD5wB_w', 'sdktmwiau5zo@fldubai.com'],
+            ['GhgZqdIIvlmMpB1MsGKDOqSPT9uW7V9TN18n9nReFwI', 'sdktmwiavytn@fldubai.com'],
+            ['0vcH00wqNUYoDQ1sKxazD0XDpwnc7NAaJ1NDhp2wrfY', 'sdktmwiaxuv3@fldubai.com'],
+            ['hsu4tt8yQ48dIweuubd5e8IUKPrzMMGl0YA6uj6bE5o', 'sdktmwiazfak@fldubai.com'],
+            ['lkMvlTsII-_T5wpjn5eENcNKz8-npqv1-NnfAJaIhxM', 'sdktmwib0rau@fldubai.com'],
+            ['G-TxYBKxCA325l8OTM3dO2I7GMuCNiGkmZIKb7dZ71Y', 'sdktmwib3kzd@fldubai.com'],
+        ].map(([accountId, verifiedEmail]) => Object.freeze({ accountId, verifiedEmail }))),
+    }),
+});
+
+/** The names of the reviewed one-time account lists a caller may select with `{ oneTimeList: <name> }`. */
+export const OPERATOR_ONE_TIME_LIST_NAMES = Object.freeze(Object.keys(ONE_TIME_LISTS));
+
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+/**
+ * THE operator account rule, validated; fail closed. Exactly one of two forms per instance:
+ *  - the email rule { localPart, plusAddressing, domains } (normalizeOperatorEmailRule), or
+ *  - a reviewed one-time list, selected BY NAME: { oneTimeList: '<a name in OPERATOR_ONE_TIME_LIST_NAMES>' }.
+ *    The ids live only in this module's constant; a caller never passes an id, a window or an email.
+ * A rule mixing the two, or naming an unknown list, refuses. A list is bound to its env: `env` must be it.
+ * Removed after the 2026-11 cleanup run: the oneTimeList form (with ONE_TIME_LISTS).
+ * @param {unknown} rule
+ * @param {{ env: string }} opts - the env the operator run names
+ * @returns {Readonly<{ kind: 'email', email: ReturnType<typeof normalizeOperatorEmailRule> }
+ *   | { kind: 'oneTimeList', name: string, env: string, window: { from: string, until: string }, accounts: readonly { accountId: string, verifiedEmail: string|null }[] }>}
+ * @throws {OperatorGuardError} OPERATOR_RULE_INVALID
+ */
+export function normalizeOperatorAccountRule(rule, { env } = {}) {
+    if (rule !== null && typeof rule === 'object' && !Array.isArray(rule) && Object.prototype.hasOwnProperty.call(rule, 'oneTimeList')) {
+        const bad = (why) => new OperatorGuardError(OperatorGuardRefusal.RULE_INVALID, `The one-time list rule ${why}. Shape: { oneTimeList: <one of ${OPERATOR_ONE_TIME_LIST_NAMES.map((n) => JSON.stringify(n)).join(', ') || '(none)'}> }, alone (never mixed with the email rule's ${RULE_KEYS.join(', ')}). Nothing was read or written.`);
+        const extra = Object.keys(rule).filter((k) => k !== 'oneTimeList');
+        if (extra.length) throw bad(`carries ${extra.join(', ')} besides oneTimeList`);
+        const { oneTimeList: name } = rule;
+        if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(ONE_TIME_LISTS, name)) throw bad(`names no known list (got ${JSON.stringify(name)})`);
+        const list = ONE_TIME_LISTS[name];
+        if (env !== list.env) throw bad(`'${name}' is a list of ${list.env} accounts; this run names env ${JSON.stringify(env)}`);
+        return Object.freeze({ kind: 'oneTimeList', name, env: list.env, window: list.window, accounts: list.accounts });
+    }
+    return Object.freeze({ kind: 'email', email: normalizeOperatorEmailRule(rule) });
+}
+
+/**
+ * THE verdict of the operator account rule on one account: null when the rule names it, else
+ * { guard, detail } (never prints an address the rule does not record). The view is the User owner's
+ * account view (its account and accountsByEmailPrefixes reads): { accountId, verifiedEmail, emailKeyed,
+ * createdAt }, where `createdAt` is the USERS doc snapshot's server createTime as an ISO instant (null when the
+ * read carried none), never a document field.
+ *  - email rule: its verified_email (or, a legacy record without one, its email-shaped id) is one the rule names;
+ *    guard 'not_in_email_rule' otherwise.
+ *  - one-time list: the id is listed (NOT_LISTED), the view has a createTime (CREATED_UNKNOWN) inside the
+ *    window (CREATED_OUTSIDE_WINDOW), and its verified email is exactly the listed one, or absent where the
+ *    list records none (EMAIL_MISMATCH). Every other blocker of the act still applies; this is only who.
+ * @param {ReturnType<typeof normalizeOperatorAccountRule>} rule
+ * @param {{ accountId: string, verifiedEmail: string|null, emailKeyed: boolean, createdAt: string|null }} view
+ * @returns {null | { guard: string, detail: string }}
+ */
+export function operatorAccountVerdict(rule, view) {
+    if (!rule || !Object.isFrozen(rule) || (rule.kind !== 'email' && rule.kind !== 'oneTimeList')) {
+        throw new OperatorGuardError(OperatorGuardRefusal.RULE_INVALID, 'operatorAccountVerdict needs a rule from normalizeOperatorAccountRule');
+    }
+    if (rule.kind === 'email') {
+        const named = view.verifiedEmail
+            ? operatorEmailAllowed(rule.email, view.verifiedEmail)
+            : view.emailKeyed && operatorEmailAllowed(rule.email, view.accountId);
+        return named ? null : { guard: 'not_in_email_rule', detail: view.verifiedEmail ? 'its verified email is not one the operator email rule names' : 'it has no verified email the operator email rule names' };
+    }
+    const entry = rule.accounts.find((a) => a.accountId === view.accountId);
+    if (!entry) return { guard: OneTimeListGuard.NOT_LISTED, detail: `it is not in the one-time list '${rule.name}'` };
+    if (typeof view.createdAt !== 'string' || !ISO_INSTANT.test(view.createdAt) || !Number.isFinite(Date.parse(view.createdAt))) {
+        return { guard: OneTimeListGuard.CREATED_UNKNOWN, detail: `the User owner's view carries no server createTime of its USERS doc (createdAt ${JSON.stringify(view.createdAt ?? null)}); the list's window cannot be checked` };
+    }
+    const t = Date.parse(view.createdAt);
+    if (!(t >= Date.parse(rule.window.from) && t < Date.parse(rule.window.until))) {
+        return { guard: OneTimeListGuard.CREATED_OUTSIDE_WINDOW, detail: `its USERS doc was created ${view.createdAt}, outside the list's window ${rule.window.from} .. ${rule.window.until}` };
+    }
+    const email = view.verifiedEmail ?? null;
+    if (view.emailKeyed || email !== entry.verifiedEmail) {
+        return { guard: OneTimeListGuard.EMAIL_MISMATCH, detail: entry.verifiedEmail ? 'its verified email is not the one the list records for it' : 'the list records no email for it, and it now has one (or an email-keyed id)' };
+    }
+    return null;
 }
 
 /**

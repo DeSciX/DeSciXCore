@@ -20,6 +20,7 @@ import {
 import { WorkspaceConfig } from '../lib/workspace-config.js';
 import { DeSciXApiClient } from '../lib/api-client.js';
 import { WalletFileManager } from '../lib/wallet-file.js';
+import { getCredentialBlock, loginCommandFor } from '../lib/wallet-environment.js';
 import { CLI_VERSION } from '../lib/cli-version.js';
 import { checkDevCert } from '@descix/app-sdk/dev';
 import { resolveGatewayCertContext } from '../lib/dev-cert-resolver.js';
@@ -138,21 +139,37 @@ try {
     serviceMode: true,
   });
 
-  // Load wallet credentials
+  // Load wallet credentials. The login in a wallet belongs to ONE origin, so the origin is settled first (the one
+  // owner resolves and announces it); the session, the OAuth chain and the user id are that origin's block.
   let walletInfo = null;
-  const walletPath = await WalletFileManager.findWalletFile(workspaceRoot);
+  let originSettled = true;
+  try {
+    await apiClient.ensureInitialized();
+  } catch (e) {
+    // A stdio server must start: a workspace file this CLI cannot read (a retired format) is reported on stderr here
+    // and again, loudly, by every tool call that needs the origin (each one asks the same owner). No wallet is loaded
+    // without an origin: a login belongs to one.
+    originSettled = false;
+    console.error(`[MCP] The API origin could not be settled at startup (${e.message}); tool calls that need it will report this.`);
+  }
+  const walletPath = originSettled ? await WalletFileManager.findWalletFile(workspaceRoot) : null;
   if (walletPath) {
-    walletInfo = await WalletFileManager.loadWalletFile(walletPath);
-    if (walletInfo) {
-      console.error(`[MCP] Authenticated as: ${walletInfo.userId || 'unknown'}`);
-      apiClient.setCredentials({
-        userId: walletInfo.userId || null,
-        accessToken: walletInfo.sessionToken || null,
-        walletAddress: walletInfo.walletAddress || null,
-        signature: walletInfo.signature || null,
-      });
+    try {
+      walletInfo = await WalletFileManager.loadWalletFile(walletPath);
+    } catch (e) {
+      // A corrupt wallet is its own cause, not an unsettled origin: said as such, and every tool call that needs a login fails with it.
+      if (e.code !== 'WALLET_CORRUPT') throw e;
+      console.error(`[MCP] ${e.message} Tools that need a login will fail until then.`);
     }
-  } else {
+    if (walletInfo) {
+      const block = getCredentialBlock(walletInfo, apiClient.baseUrl);
+      console.error(`[MCP] ${block ? `Authenticated as: ${block.userId || 'unknown'}` : `No login for ${apiClient.baseUrl} in this wallet (${loginCommandFor(apiClient.baseUrl)})`}`);
+      // The ONE mapping of a wallet file to credentials (session + OAuth chain + expiry), and the file the
+      // renewal persists to: this headless server renews its session itself (it never opens a browser).
+      apiClient.setCredentials(WalletFileManager.toCredentials(walletInfo, apiClient.baseUrl));
+      apiClient.walletPath = walletPath;
+    }
+  } else if (originSettled) {
     console.error('[MCP] No wallet file — some tools may require authentication');
   }
 
@@ -183,8 +200,8 @@ try {
     if (walletInfo) {
       report.auth = {
         connected: true,
-        user_id: walletInfo.userId || null,
-        session_valid: WalletFileManager.hasValidSession?.(walletInfo) ?? true,
+        user_id: getCredentialBlock(walletInfo, apiClient.baseUrl)?.userId || null,
+        session_valid: WalletFileManager.hasValidSession(walletInfo, apiClient.baseUrl),
       };
     } else {
       report.warnings.push('Not authenticated. Run "DeSciX: Connect" or "descix login" to authenticate.');

@@ -66,9 +66,20 @@ export async function registerOAuthClient(baseUrl, { clientName = 'descix-cli' }
   return resp.data.client_id;
 }
 
+/** The Retry-After header (delta-seconds or an HTTP date) as milliseconds, or null when absent or unreadable. */
+export function retryAfterMs(headers, now = Date.now()) {
+  const raw = headers?.['retry-after'] ?? headers?.['Retry-After'];
+  if (raw === undefined || raw === null || raw === '') return null;
+  const secs = Number(raw);
+  if (Number.isFinite(secs)) return Math.max(0, Math.round(secs * 1000));
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
 /** POST /oauth/token — shared form-encoded grant helper. */
-async function tokenGrant(baseUrl, form) {
+async function tokenGrant(baseUrl, form, { timeoutMs } = {}) {
   const config = await axiosConfigFor(baseUrl);
+  if (timeoutMs) config.timeout = timeoutMs;
   config.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
   const resp = await axios.post(`${baseUrl}/oauth/token`, new URLSearchParams(form).toString(), config);
   if (resp.status !== 200 || !resp.data?.access_token) {
@@ -76,6 +87,7 @@ async function tokenGrant(baseUrl, form) {
       `${resp.data?.error || 'unknown'} — ${resp.data?.error_description || JSON.stringify(resp.data)}`);
     err.oauthError = resp.data?.error || null;
     err.httpStatus = resp.status;
+    err.retryAfterMs = retryAfterMs(resp.headers);
     throw err;
   }
   return resp.data; // { access_token, token_type, expires_in, refresh_token, scope }
@@ -101,26 +113,40 @@ export async function redeemAuthorizationCode(baseUrl, { code, clientId, codeVer
  * and revokes the whole chain.
  * @returns {Promise<Object>} { access_token, expires_in, refresh_token, scope }
  */
-export async function refreshOAuthTokens(baseUrl, { refreshToken, clientId }) {
+export async function refreshOAuthTokens(baseUrl, { refreshToken, clientId }, opts = {}) {
   return tokenGrant(baseUrl, {
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
     client_id: clientId,
-  });
+  }, opts);
 }
 
+/** The longest a revocation retry waits for a Retry-After (a server asking for more is not waited out). */
+const REVOKE_RETRY_CAP_MS = 10000;
+const REVOKE_RETRY_DEFAULT_MS = 2000;
+
 /**
- * RFC 7009 revocation (used by `descix logout`). 200 is returned even for
- * unknown tokens; only a transport/server failure throws.
+ * RFC 7009 revocation (used by `descix logout`). 200 is returned even for unknown tokens. A 503 is retried
+ * ONCE after its Retry-After (default 2 s, at most 10 s); any other non-200, or a second 503, throws, and
+ * a transport failure throws. A caller that gets a throw knows revocation was NOT confirmed.
+ * @param {string} baseUrl
+ * @param {{ token: string, clientId?: string }} args
+ * @param {{ sleep?: (ms:number)=>Promise<void> }} [opts] sleep: test seam
  */
-export async function revokeOAuthToken(baseUrl, { token, clientId }) {
+export async function revokeOAuthToken(baseUrl, { token, clientId }, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const config = await axiosConfigFor(baseUrl);
   config.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
-  const resp = await axios.post(`${baseUrl}/oauth/revoke`, new URLSearchParams({
+  const body = new URLSearchParams({
     token,
     token_type_hint: 'refresh_token',
     ...(clientId ? { client_id: clientId } : {}),
-  }).toString(), config);
+  }).toString();
+  let resp = await axios.post(`${baseUrl}/oauth/revoke`, body, config);
+  if (resp.status === 503) {
+    const wait = Math.min(retryAfterMs(resp.headers) ?? REVOKE_RETRY_DEFAULT_MS, REVOKE_RETRY_CAP_MS);
+    await sleep(wait);
+    resp = await axios.post(`${baseUrl}/oauth/revoke`, body, config);
+  }
   if (resp.status !== 200) {
     throw new Error(`OAuth revocation failed (HTTP ${resp.status}): ${JSON.stringify(resp.data)}`);
   }
@@ -158,6 +184,7 @@ export default {
   redeemAuthorizationCode,
   refreshOAuthTokens,
   revokeOAuthToken,
+  retryAfterMs,
   buildOAuthCredentialBlock,
   isOAuthAccessTokenFresh,
 };

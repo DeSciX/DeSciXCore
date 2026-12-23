@@ -19,6 +19,7 @@
  */
 
 import { matchPathPattern } from './CorpusDenyLint.js';
+import { SITE_CREDENTIAL_GLOBS } from './CredentialNames.js';
 
 export const SITE_DENY_PATH_PATTERNS = [
     { id: 1, class: 'app-source', patterns: ['**/microservice/**', 'microservice'],
@@ -26,8 +27,7 @@ export const SITE_DENY_PATH_PATTERNS = [
     { id: 2, class: 'agent-persona', patterns: ['system_instructions.md'],
       reason: 'the agent\'s persona / system instructions — its prompt is not a public asset' },
     { id: 3, class: 'credential', caseFold: true,
-      patterns: ['wallet*.json', '.env', '.env.*', 'dev-overrides*.json', 'secret*.json', '*.pem', '*.key',
-                 'service-account*.json', 'credentials*.json', 'id_rsa*', '*.p12'],
+      patterns: SITE_CREDENTIAL_GLOBS,  // CredentialNames.js owns the list (one owner, shared with the repo gate)
       reason: 'credential or credential-shaped config (a placeholder copy teaches the real layout)' },
     { id: 4, class: 'workspace-state', patterns: ['**/.descix/**', '.descix'],
       reason: 'DeSciX workspace / session state' },

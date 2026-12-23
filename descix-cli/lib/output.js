@@ -29,3 +29,15 @@ export function progress(options, ...args) {
   if (options && options.json) console.error(...args);
   else console.log(...args);
 }
+
+/**
+ * A server refusal as one line: its code, then its message, with the code said once (a message the
+ * server already prefixes with its code is printed unchanged).
+ * @param {{code?: string, message?: string}} error
+ * @returns {string}
+ */
+export function codedErrorMessage(error) {
+  const message = String(error?.message);
+  const coded = error?.code && !message.startsWith(`${error.code}:`) ? `${error.code}: ` : '';
+  return `${coded}${message}`;
+}

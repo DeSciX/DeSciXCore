@@ -1,7 +1,7 @@
 /**
  * pendingIntent: the ONE owner of "what was this tab in the middle of when sign-in interrupted it".
  *
- * A deep link (/device?code=, /connect?ceremony=, Powch /offer/<id>) names an act that needs a
+ * A deep link (/device?code=, /connect?ceremony=, /approve?window=, Powch /offer/<id>) names an act that needs a
  * signed-in user. The visitor may be signed out, so the act waits across a Powch sign-in, a reload, or
  * a SESSION_EXPIRED reset. The intent is kept in sessionStorage (per tab, per origin) until it is
  * consumed, ONCE. Each origin keeps its own copy (the shell holds device-login and mcp-connect, Powch
@@ -24,6 +24,7 @@ export const PENDING_INTENT_KINDS = Object.freeze({
   DEVICE_LOGIN: 'device-login',
   MCP_CONNECT: 'mcp-connect',
   POWCH_OFFER: 'powch-offer',
+  WRITE_WINDOW: 'write-window',
 });
 
 /** Each kind's payload: the one field it carries, always a non-empty string. */
@@ -31,6 +32,7 @@ export const PENDING_INTENT_PAYLOAD_FIELDS = Object.freeze({
   [PENDING_INTENT_KINDS.DEVICE_LOGIN]: 'userCode',
   [PENDING_INTENT_KINDS.MCP_CONNECT]: 'ceremonyId',
   [PENDING_INTENT_KINDS.POWCH_OFFER]: 'offerId',
+  [PENDING_INTENT_KINDS.WRITE_WINDOW]: 'windowId',
 });
 
 /**

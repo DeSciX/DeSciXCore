@@ -323,18 +323,22 @@ function whatHappened(result) {
  *
  * @param {string} appUrl - the binding's appUrl (absolute or origin-relative)
  * @param {{search?: string, hash?: string}} topLocation - the shell's window.location
+ * @param {Record<string,string>} [held] - parameters the shell took off its own URL and holds (the member
+ *   invite, util/appInvite.js): they reach the frame though the shell's URL no longer carries them
  * @returns {string}
  */
-export function appFrameUrl(appUrl, topLocation) {
+export function appFrameUrl(appUrl, topLocation, held = {}) {
   if (!appUrl) return appUrl;
   const search = topLocation?.search || '';
   const hash = topLocation?.hash || '';
-  if (search.length <= 1 && hash.length <= 1) return appUrl;
+  const heldEntries = Object.entries(held);
+  if (search.length <= 1 && hash.length <= 1 && heldEntries.length === 0) return appUrl;
 
   const PLACEHOLDER = 'https://app-frame.invalid';
   const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(appUrl);
   const url = new URL(appUrl, PLACEHOLDER);
   for (const [key, value] of new URLSearchParams(search)) url.searchParams.set(key, value);
+  for (const [key, value] of heldEntries) url.searchParams.set(key, value);
   if (hash.length > 1) url.hash = hash;
   return absolute ? url.href : url.href.slice(PLACEHOLDER.length);
 }

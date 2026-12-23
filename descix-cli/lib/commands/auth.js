@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { DeSciXApiClient } from '../api-client.js';
 import { WalletFileManager } from '../wallet-file.js';
-import { walletEnvironmentStamp } from '../wallet-environment.js';
+import { getCredentialBlock, removeCredentialBlock, credentialOrigins, hasOlderFields, shortAddress } from '../wallet-environment.js';
 import { WorkspaceConfig } from '../workspace-config.js';
 import { requireAuth } from '../auth-guard.js';
 import { exec } from 'child_process';
@@ -78,7 +78,7 @@ async function prepareOAuthLeg(apiClient, existingWallet, scope) {
   const oauthClient = await import('../oauth-client.js');
   const { verifier, challenge } = oauthClient.generatePkcePair();
 
-  let clientId = existingWallet?.oauth?.client_id || null;
+  let clientId = (existingWallet ? getCredentialBlock(existingWallet, apiClient.baseUrl)?.oauth?.client_id : null) || null;
   if (!clientId) {
     clientId = await oauthClient.registerOAuthClient(apiClient.baseUrl, {});
   }
@@ -100,7 +100,7 @@ async function prepareOAuthLeg(apiClient, existingWallet, scope) {
  * Refusals from device_check_status that end the poll: the platform delivers a completed login's
  * credential exactly once, so re-polling after either can never succeed.
  */
-const TERMINAL_DEVICE_LOGIN_CODES = Object.freeze(['DEVICE_LOGIN_CONSUMED', 'DEVICE_LOGIN_INCOMPLETE']);
+const TERMINAL_DEVICE_LOGIN_CODES = Object.freeze(['DEVICE_LOGIN_CONSUMED', 'DEVICE_LOGIN_INCOMPLETE', 'SIGNATURE_LOGIN_DISABLED']);
 
 /**
  * Poll for device login completion via HTTP. The CLI is the requester and the only holder of the
@@ -160,6 +160,13 @@ export async function pollDeviceLogin(apiClient, deviceCode, onStatus = null) {
  * Device login command
  */
 export async function loginDevice(options = {}) {
+  // A login without the OAuth leg cannot renew its session: refused unless that is acknowledged by name.
+  if (options.oauth === false && !options.acceptNoRenewal) {
+    throw new Error(
+      '--no-oauth makes a login whose session cannot renew itself: when it ends (24 hours), every command fails until you run "descix login" again. ' +
+      'Run "descix login" without it, or add --accept-no-renewal to acknowledge that.'
+    );
+  }
   const apiClient = new DeSciXApiClient({ baseUrl: options.url });
   
   diag(chalk.cyan('\n🔐 DeSciX Device Login\n'));
@@ -190,11 +197,11 @@ export async function loginDevice(options = {}) {
     if (options.oauth !== false) {
       try {
         const existingWallet = await WalletFileManager.loadWalletFile(
-          WalletFileManager.getProjectWalletPath(workspaceRoot));
+          WalletFileManager.getProjectWalletPath(workspaceRoot)).catch((e) => { if (e.code === 'WALLET_CORRUPT') return null; throw e; });
         oauthLeg = await prepareOAuthLeg(apiClient, existingWallet, options.scope);
       } catch (e) {
         diag(chalk.yellow(`\n⚠️  OAuth token leg unavailable (${e.message}).`));
-        diag(chalk.yellow('   Proceeding with wallet-signature login only.\n'));
+        diag(chalk.yellow('   Proceeding without an OAuth login: this session cannot renew itself, so run "descix login" again when it ends.\n'));
       }
     }
 
@@ -246,18 +253,19 @@ export async function loginDevice(options = {}) {
 
     // Save credentials
     spinner.start('Saving credentials...');
-    const walletData = {
+    // Identity (address, signature, community facts) and the login itself (session, user id, OAuth chain) are both
+    // this origin's block, written next to any other origin's block (wallet-environment.js); nothing is top level.
+    // `signature` is stored only when the platform delivers one (it no longer has to): a session renews from
+    // the OAuth chain, not from a wallet signature. No `expiresAt`: a device login reports none, and a
+    // session's end is whatever the SERVER says (a renewal stores the exchange's `expires_at`).
+    const identity = {
       walletAddress: credentials.wallet_address,
-      signature: credentials.signature,
+      ...(credentials.signature ? { signature: credentials.signature } : {}),
       tokenSymbol: credentials.token_symbol,
       communityId: credentials.community_id,
-      userId: credentials.user_id,
       email: credentials.email,
-      sessionToken: credentials.session_token,
-      expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
-      // Record WHERE this credential was obtained. Write-only: nothing refuses on it yet.
-      ...walletEnvironmentStamp(apiClient.baseUrl)
     };
+    const loginFields = { userId: credentials.user_id, sessionToken: credentials.session_token };
 
     // redeem the device-bridge authorization code for the long-lived
     // OAuth pair (design §3) and cache it gcloud-ADC-style in wallet.json. The AS's auth
@@ -269,40 +277,61 @@ export async function loginDevice(options = {}) {
           clientId: oauthLeg.clientId,
           codeVerifier: oauthLeg.verifier,
         });
-        walletData.oauth = oauthLeg.oauthClient.buildOAuthCredentialBlock({
+        loginFields.oauth = oauthLeg.oauthClient.buildOAuthCredentialBlock({
           clientId: oauthLeg.clientId,
           tokens,
           tokenEndpointBase: apiClient.baseUrl,
         });
       } catch (e) {
         diag(chalk.yellow(`\n⚠️  OAuth code redemption failed: ${e.message}`));
-        diag(chalk.yellow('   Wallet-signature login is still valid; re-run "descix login" for OAuth tokens.\n'));
+        diag(chalk.yellow('   The device session is valid, but it cannot renew without an OAuth login; re-run "descix login" for one.\n'));
       }
     } else if (oauthLeg && !credentials.oauth_code) {
       diag(chalk.yellow('\n⚠️  Server did not issue an OAuth code (device→OAuth bridge not available).'));
-      diag(chalk.yellow('   Wallet-signature login is still valid.\n'));
+      diag(chalk.yellow('   The device session is valid, but it cannot renew without an OAuth login.\n'));
     }
 
     const walletPath = WalletFileManager.getProjectWalletPath(workspaceRoot);
+    let keptOrigins = [];
     try {
-      await WalletFileManager.saveWalletFile(walletPath, walletData);
+      // Under the wallet lock, like every renewal: a renewal in another process must not overwrite this fresh login.
+      const saved = await WalletFileManager.saveLogin(walletPath, { identity, origin: apiClient.baseUrl, login: loginFields });
+      keptOrigins = saved.keptOrigins;
+      if (saved.corruptBackup) diag(chalk.yellow(`\n   The existing wallet file was corrupt; it was kept as ${saved.corruptBackup} (mode 600).`));
+      if (saved.replacedOlderWallet) {
+        diag(chalk.yellow(
+          `\n   The older CLI's login or identity fields in this wallet file were replaced; the older file is kept as ${saved.olderBackup} (mode 600). ` +
+          `An older descix CLI still running against this wallet keeps its login in memory until it restarts, cannot save to this file, ` +
+          `and then answers "Authentication required"; its login is not revoked by this command.`));
+        if (saved.olderAddress) {
+          diag(chalk.yellow(`   The older login belonged to wallet ${shortAddress(saved.olderAddress)}; this login is wallet ${shortAddress(identity.walletAddress)}.`));
+        }
+      }
     } catch (saveErr) {
       spinner.fail(chalk.red('Login did not complete'));
-      // The browser ceremony succeeded, but the platform returned no usable CLI credential for this
-      // account (e.g. an empty wallet signature). Say so plainly: nothing was written, and this
-      // workspace is NOT logged in on this environment.
+      if (saveErr.code === 'WALLET_FILE_INVALID') {
+        // The browser ceremony succeeded, but the platform returned no usable CLI credential for this
+        // account (e.g. an empty wallet address). Say so plainly: nothing was written, and this
+        // workspace is NOT logged in on this environment.
+        throw Object.assign(new Error(
+          `The platform completed the browser sign-in but returned an unusable CLI credential (${saveErr.message}). ` +
+          `Nothing was saved and you are NOT logged in on ${apiClient.baseUrl}. ` +
+          `This is a platform defect, not something you can fix locally; report it with this message.`
+        ), { code: 'UNUSABLE_CLI_CREDENTIAL' });
+      }
+      // A lock timeout, an unwritable directory, a full disk: the machine's problem, said as itself.
       throw Object.assign(new Error(
-        `The platform completed the browser sign-in but returned an unusable CLI credential (${saveErr.message}). ` +
-        `Nothing was saved and you are NOT logged in on ${apiClient.baseUrl}. ` +
-        `This is a platform defect, not something you can fix locally; report it with this message.`
-      ), { code: 'UNUSABLE_CLI_CREDENTIAL' });
+        `The browser sign-in succeeded, but this machine could not save it: ${saveErr.message}. ` +
+        `You are NOT logged in on ${apiClient.baseUrl}; fix the cause and run "descix login" again.`
+      ), { code: 'WALLET_SAVE_FAILED' });
     }
 
     spinner.succeed(chalk.green('Login successful!'));
-    if (walletData.oauth) {
-      diag(chalk.green('   OAuth tokens cached (30-day silent refresh — gcloud-style).'));
-      diag(chalk.gray(`   Scope: ${walletData.oauth.scope}`));
+    if (loginFields.oauth) {
+      diag(chalk.green(`   OAuth login cached for ${apiClient.baseUrl}: your session renews itself without a browser (up to 30 days of inactivity).`));
+      diag(chalk.gray(`   Scope: ${loginFields.oauth.scope}`));
     }
+    if (keptOrigins.length) diag(chalk.gray(`   Logins for ${keptOrigins.join(', ')} are kept.`));
     diag(chalk.cyan(`\n✅ Credentials saved to:`));
     diag(chalk.gray(`   ${walletPath}\n`));
     
@@ -313,9 +342,13 @@ export async function loginDevice(options = {}) {
       apiClient.setCredentials({
         userId: credentials.user_id,
         accessToken: credentials.session_token,
+        sessionExpiresAt: null,
         walletAddress: credentials.wallet_address,
-        signature: credentials.signature
+        signature: credentials.signature || null,
+        oauth: loginFields.oauth || null,
+        login: null,
       });
+      apiClient.walletPath = walletPath;
       
       const syncResponse = await apiClient.invoke('sync_auto_purchases', {}, { allowGuest: false });
       const syncResult = syncResponse.message || syncResponse;
@@ -387,59 +420,28 @@ export async function loginWallet() {
 }
 
 /**
- * Reconnect using saved wallet credentials via HTTP
+ * Renew the session now, from the OAuth login in wallet.json: refresh the access token if it is stale, then
+ * exchange it for a session (lib/session-renewal.js, the one owner). No browser and no wallet signature. A
+ * login that can no longer renew says why and to run `descix login`.
  */
 export async function reconnect() {
   const apiClient = new DeSciXApiClient();
-  
-  const spinner = ora('Loading wallet credentials...').start();
-  
+  const spinner = ora('Renewing the session from your OAuth login...').start();
+
   try {
-    const walletPath = await WalletFileManager.findWalletFile(process.cwd());
-    if (!walletPath) {
-      throw new Error('No wallet file found. Run "descix login" first.');
+    await apiClient.ensureInitialized();
+    await apiClient.loadCredentials();
+    if (!apiClient.credentials) {
+      throw new Error('No wallet file found for this workspace. Run "descix login".');
     }
-    
-    const walletInfo = await WalletFileManager.loadWalletFile(walletPath);
-    if (!walletInfo) {
-      throw new Error('Failed to load wallet file. Run "descix login" to re-authenticate.');
-    }
-    
-    spinner.text = 'Reconnecting with wallet...';
-    
-    const result = await apiClient.invoke('reconnect_by_wallet', {
-      wallet_address: walletInfo.walletAddress,
-      signature: walletInfo.signature
-    }, {
-      credentials: {
-        walletAddress: walletInfo.walletAddress,
-        signature: walletInfo.signature
-      },
-      allowGuest: true
-    });
-    
-    if (result.status !== 'OK') {
-      throw new Error(result.message || 'Reconnection failed');
-    }
-    
-    const sessionInfo = result.message?.sessionInfo || result.message;
-    
-    const updatedWalletData = {
-      ...walletInfo,
-      sessionToken: sessionInfo?.access_token || sessionInfo?.session_token || walletInfo.sessionToken,
-      userId: sessionInfo?.id || sessionInfo?.user_id || walletInfo.userId,
-      expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString()
-    };
-    await WalletFileManager.saveWalletFile(walletPath, updatedWalletData);
-    
-    spinner.succeed(chalk.green('Reconnected successfully!'));
-    diag(chalk.cyan(`\n✅ Status: ${result.auth_status || 'CONNECTED'}`));
-    diag(chalk.gray(`   User: ${sessionInfo?.id || walletInfo.userId}`));
-    diag(chalk.gray(`   Wallet: ${walletInfo.walletAddress?.substring(0, 10)}...`));
-    diag(chalk.gray(`   Session refreshed\n`));
-    
+    // No login for THIS origin (or only a pre-per-origin one) is a LOGIN_REQUIRED naming the exact command.
+    await apiClient.renewSession();
+
+    spinner.succeed(chalk.green('Session renewed'));
+    diag(chalk.gray(`   User:    ${apiClient.credentials.userId}`));
+    diag(chalk.gray(`   Expires: ${apiClient.credentials.sessionExpiresAt}\n`));
   } catch (error) {
-    spinner.fail(chalk.red('Reconnection failed'));
+    spinner.fail(chalk.red('Session renewal failed'));
     console.error(chalk.red(error.message));
     throw error;
   }
@@ -479,7 +481,8 @@ export async function whoami() {
     
     const walletPath = await WalletFileManager.findWalletFile(process.cwd());
     const walletInfo = walletPath ? await WalletFileManager.loadWalletFile(walletPath) : null;
-    const isValid = walletInfo ? WalletFileManager.hasValidSession(walletInfo) : false;
+    const block = walletInfo ? getCredentialBlock(walletInfo, apiClient.baseUrl) : null;
+    const isValid = walletInfo ? WalletFileManager.hasValidSession(walletInfo, apiClient.baseUrl) : false;
     
     spinner.succeed(chalk.green('Authentication status'));
     
@@ -487,17 +490,18 @@ export async function whoami() {
     diag(chalk.white(`   User ID:    ${account.id}`));
     diag(chalk.white(`   Email:      ${account.email || 'none on the account'}`));
     if (walletInfo) {
-      diag(chalk.white(`   Wallet:     ${walletInfo.walletAddress?.substring(0, 10)}...${walletInfo.walletAddress?.slice(-6) || ''}`));
-      if (walletInfo.communityId) {
-        diag(chalk.white(`   Community:  ${walletInfo.communityId}`));
+      const addr = block?.walletAddress;
+      if (addr) diag(chalk.white(`   Wallet:     ${shortAddress(addr)}`));
+      if (block?.communityId) {
+        diag(chalk.white(`   Community:  ${block.communityId}`));
       }
-      if (walletInfo.tokenSymbol) {
-        diag(chalk.white(`   Token:      ${walletInfo.tokenSymbol}`));
+      if (block?.tokenSymbol) {
+        diag(chalk.white(`   Token:      ${block.tokenSymbol}`));
       }
       diag(chalk.white(`   Session:    ${isValid ? chalk.green('Valid') : chalk.red('Expired')}`));
       
-      if (walletInfo.expiresAt) {
-        const expiresDate = new Date(walletInfo.expiresAt);
+      if (block?.expiresAt) {
+        const expiresDate = new Date(block.expiresAt);
         const now = new Date();
         if (expiresDate > now) {
           const hoursLeft = Math.round((expiresDate - now) / (1000 * 60 * 60));
@@ -551,11 +555,16 @@ export async function whoami() {
 }
 
 /**
- * Logout - revoke server-side OAuth credentials (RFC 7009), then clear the local cache.
- * revocation kills the whole refresh-token chain so a
- * copied wallet.json cannot keep refreshing after logout. Revocation failure is reported
- * but never blocks the local credential wipe.
+ * Logout of the CURRENT origin: revoke that origin's OAuth chain server-side (RFC 7009), then remove ITS block from
+ * wallet.json. Another origin's login is never touched (there is no `--all`: log out of each origin by running
+ * this against it). Revocation kills the whole refresh-token chain so a copied wallet.json cannot keep refreshing
+ * after logout. A revocation that cannot be confirmed is reported (and exits 1) but never blocks the local removal.
+ * The wallet file itself is deleted only when no origin's login remains.
  */
+const OLDER_LOGIN_NOTICE = chalk.yellow(
+  '   This wallet file still holds a login or identity fields written by an older descix CLI. This CLI does not use it and did not revoke it. ' +
+  "To remove it, run the older CLI's own `descix logout` or delete the wallet file.\n");
+
 export async function logout() {
   const spinner = ora('Logging out...').start();
 
@@ -568,27 +577,65 @@ export async function logout() {
       return;
     }
 
-    const walletInfo = await WalletFileManager.loadWalletFile(walletPath);
-    if (walletInfo?.oauth?.refresh_token) {
-      spinner.text = 'Revoking OAuth credentials...';
-      try {
-        const apiClient = new DeSciXApiClient();
-        await apiClient.ensureBaseUrl();
-        const { revokeOAuthToken } = await import('../oauth-client.js');
-        await revokeOAuthToken(apiClient.baseUrl, {
-          token: walletInfo.oauth.refresh_token,
-          clientId: walletInfo.oauth.client_id,
-        });
-        diag(chalk.gray('\n   OAuth refresh-token chain revoked server-side.'));
-      } catch (e) {
-        diag(chalk.yellow(`\n   ⚠️  OAuth revocation failed (${e.message}); removing local credentials anyway.`));
+    const apiClient = new DeSciXApiClient();
+    await apiClient.ensureBaseUrl();
+    const origin = apiClient.baseUrl;
+
+    // EVERYTHING under the wallet lock: the refresh token is read, revoked and removed in one turn, so a renewal in
+    // another process cannot rotate it between the read and the revoke (revoking a spent token revokes nothing useful),
+    // and one that starts after finds no login (it must not resurrect a logged-out file). A wallet shared by symlink is
+    // changed at its real path.
+    const outcome = await WalletFileManager.withLock(walletPath, async () => {
+      const current = await WalletFileManager.loadWalletFile(walletPath);
+      const block = current ? getCredentialBlock(current, origin) : null;
+      if (!block) return { notLoggedIn: true, others: current ? credentialOrigins(current) : [], older: !!current && hasOlderFields(current) };
+
+      if (block.oauth?.refresh_token) {
+        spinner.text = 'Revoking OAuth credentials...';
+        try {
+          const { revokeOAuthToken } = await import('../oauth-client.js');
+          await revokeOAuthToken(origin, { token: block.oauth.refresh_token, clientId: block.oauth.client_id });
+          diag(chalk.gray(`\n   OAuth refresh-token chain for ${origin} revoked server-side.`));
+        } catch (e) {
+          // The refresh token is deleted locally either way, so an unconfirmed revocation must be SEEN: until the
+          // chain expires on its own (30 days) a copy of this file could still renew. Not a diagnostic line.
+          console.error(chalk.yellow(
+            `\n   WARNING: the platform did not confirm that your OAuth login was revoked (${e.message}). ` +
+            `The credentials are removed from this machine, but a copy of wallet.json made earlier could keep renewing ` +
+            `until the login expires (up to 30 days). The local token is gone, so this cannot be retried from here: ` +
+            `revoke the login from your DeSciX account's connected apps.`));
+          process.exitCode = 1;
+        }
       }
+
+      removeCredentialBlock(current, origin);
+      const remaining = credentialOrigins(current);
+      // An older login left beside the blocks is not this command's to delete (it is never used or revoked here).
+      if (remaining.length || hasOlderFields(current)) {
+        await WalletFileManager.saveWalletFile(walletPath, current);
+        return { left: remaining, older: hasOlderFields(current) };
+      }
+      const real = await WalletFileManager.realWalletPath(walletPath);
+      await fs.unlink(real).catch((e) => { if (e.code !== 'ENOENT') throw e; });
+      if (real !== walletPath) await fs.unlink(walletPath).catch((e) => { if (e.code !== 'ENOENT') throw e; });
+      return { left: [] };
+    });
+
+    if (outcome.notLoggedIn) {
+      spinner.info(chalk.yellow(`Not logged in to ${origin}`));
+      diag(chalk.gray(`\n   Nothing to remove for ${origin}.${outcome.others.length ? ` Logins for ${outcome.others.join(', ')} are untouched.` : ''}\n`));
+      if (outcome.older) diag(OLDER_LOGIN_NOTICE);
+      return;
     }
+    const left = outcome.left;
 
-    await fs.unlink(walletPath);
-
-    spinner.succeed(chalk.green('Logged out'));
-    diag(chalk.cyan('\n✅ Credentials removed\n'));
+    spinner.succeed(chalk.green(`Logged out of ${origin}`));
+    diag(left.length
+      ? chalk.cyan(`\n✅ Removed the login for ${origin}; logins for ${left.join(', ')} are kept.\n`)
+      : outcome.older
+        ? chalk.cyan(`\n✅ Removed the login for ${origin}; no 6.x login remains.\n`)
+        : chalk.cyan(`\n✅ Removed the login for ${origin}; no login remains, so the wallet file was deleted.\n`));
+    if (outcome.older) diag(OLDER_LOGIN_NOTICE);
 
   } catch (error) {
     spinner.fail(chalk.red('Logout failed'));

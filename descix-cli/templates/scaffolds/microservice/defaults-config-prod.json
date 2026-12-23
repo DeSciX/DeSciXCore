@@ -1,0 +1,5 @@
+{
+  "_comment": "Per-env NON-SECRET config for the prod environment (layer 2 of the cloud-core bootstrap: process.env > defaults-config-{env}.json > defaults-config.json > Secret Manager). The deploy ships only the deployed environment's file.",
+  "_CORE_API_URL_comment": "CORE_API_URL is this environment's platform apifront URL: where the service's platform calls go and the audience its service-account identity token is minted for (@descix/cloud-core/service-principal). It lives only in the per-environment files, never in defaults-config.json, so an environment without its own value fails at the first call instead of calling localhost. On a developer machine a dev-overrides.json that sets CORE_API_URL wins over this file; descix microservice init writes one (from the workspace's API origin) only for a login that carries a wallet signature, so otherwise this file's value applies.",
+  "CORE_API_URL": "https://descix.net/apifront"
+}

@@ -1,6 +1,6 @@
 {
   "name": "@descix/cli",
-  "version": "5.1.0",
+  "version": "6.0.0",
   "description": "DeSciX CLI and MCP Server - Unified command-line interface for DeSciX platform",
   "repository": {
     "type": "git",
@@ -42,7 +42,7 @@
     "inquirer": "^12.1.0",
     "mime-types": "^3.0.2",
     "ora": "^9.0.0",
-    "@descix/platform-api": "^5.3.0"
+    "@descix/platform-api": "^5.3.2"
   },
   "devDependencies": {
     "acorn": "^8.18.0"

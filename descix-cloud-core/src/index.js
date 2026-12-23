@@ -34,6 +34,7 @@ export {
     WRITE_WINDOW_PLATFORM_SCOPE,
     appWriteWindowScope,
     isWriteWindowScope,
+    parseWriteWindowScope,
     requireWriteWindow,
     MESH_CTX_HEADERS,
     DEFAULT_MAX_SKEW_MS,

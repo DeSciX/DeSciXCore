@@ -7,6 +7,7 @@
 
 import chalk from 'chalk';
 import { DeSciXApiClient } from './api-client.js';
+import { loginCommandFor } from './wallet-environment.js';
 
 /**
  * Require authentication before executing a command
@@ -30,7 +31,8 @@ export async function requireAuth(apiClient) {
   if (!apiClient.hasCredentials()) {
     console.error(chalk.red('\n  Authentication required.\n'));
     console.error(chalk.white('  Sign in to use this. On first use, signing in also creates your DeSciX account.\n'));
-    console.error(chalk.cyan('  Run: descix login\n'));
+    // The exact command for the RESOLVED origin (the one the line above printed), from the one owner.
+    console.error(chalk.cyan(`  Run: ${apiClient.credentials?.login?.command || loginCommandFor(apiClient.baseUrl)}\n`));
     process.exit(1);
   }
   
@@ -42,6 +44,17 @@ export async function requireAuth(apiClient) {
     }
     throw new Error('Invalid session');
   } catch (error) {
+    // A session that could not be renewed already says what to do (try later, or `descix login`, and why):
+    // its own words, not the generic "session expired" below.
+    if (error.code === 'WALLET_LOCK_TIMEOUT') {
+      console.error(chalk.red('\n  Another process running the DeSciX CLI has been renewing this workspace\'s login for too long.\n'));
+      console.error(chalk.white('  Wait for it to finish and run the command again. If nothing else is running the DeSciX CLI, remove the stale lock file next to .descix/wallet.json.\n'));
+      process.exit(1);
+    }
+    if (error.name === 'RenewalError') {
+      console.error(chalk.red(`\n  ${error.message}\n`));
+      process.exit(1);
+    }
     if (error.message.includes('expired') || 
         error.message.includes('invalid') || 
         error.message.includes('Authentication required') ||

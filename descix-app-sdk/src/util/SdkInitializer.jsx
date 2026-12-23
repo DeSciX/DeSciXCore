@@ -3,6 +3,7 @@ import { AppContextEvent, AppData } from '../util/AppData';
 import { useAppContext } from '../AppContext';
 import { DiscordSDK, patchUrlMappings } from '@discord/embedded-app-sdk';
 import ErrorBoundary from './ErrorBoundary';
+import { heldInviteParams } from './appInvite.js';
 import { startAppBinding, appFrameUrl, describeAppBindingError, APP_BINDING_RESULT } from './appBinding';
 import ShellErrorState from '../components/ShellErrorState.jsx';
 import ShellFrame from '../components/ShellFrame.jsx';
@@ -159,7 +160,7 @@ const SdkInitializer = ({ children, standalone = false, appId = null }) => {
 
         const standaloneAppId = servedBinding?.appId || declaredAppId;
         // An app's direct link hands its query and hash to the app (appFrameUrl).
-        const standaloneAppUrl = servedBinding?.appUrl ? appFrameUrl(servedBinding.appUrl, window.location) : null;
+        const standaloneAppUrl = servedBinding?.appUrl ? appFrameUrl(servedBinding.appUrl, window.location, heldInviteParams()) : null;
         const bindingSource = servedBinding ? `served (${servedBinding.source || 'binding'})` : 'declared by the app';
 
         // --- Deep Link Detection ---

@@ -35,5 +35,5 @@ test('absolute app URLs keep their origin; top params override, others survive',
 
 test('SdkInitializer applies it to the SERVED binding (the direct link), not to a self-declared app', () => {
   const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'util', 'SdkInitializer.jsx'), 'utf8');
-  assert.match(src, /servedBinding\?\.appUrl \? appFrameUrl\(servedBinding\.appUrl, window\.location\)/);
+  assert.match(src, /servedBinding\?\.appUrl \? appFrameUrl\(servedBinding\.appUrl, window\.location, heldInviteParams\(\)\)/);
 });

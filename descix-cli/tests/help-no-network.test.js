@@ -24,6 +24,7 @@
  *
  * Run: `node --experimental-test-module-mocks --test tests/help-no-network.test.js` from descix-cli/.
  */
+import { setCredentialBlock } from '../lib/wallet-environment.js';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -39,13 +40,15 @@ const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const BIN = path.join(CLI_ROOT, 'bin', 'descix.js');
 const PRELOAD = pathToFileURL(path.join(CLI_ROOT, 'tests', 'tools', 'no-network-preload.mjs')).href;
 
-const DUMMY_WALLET = JSON.stringify({
+// The login in a wallet is per origin: the dummy holds one for the origin the commands below target.
+const DUMMY_WALLET = JSON.stringify(setCredentialBlock({
   walletAddress: '0x0000000000000000000000000000000000000001',
   signature: '0xdummy-signature',
+}, 'https://descix.invalid', {
   sessionToken: 'dummy-session-token',
   userId: 'dummy-user',
   oauth: { access_token: 'dummy-access', refresh_token: 'dummy-refresh', expires_at: 1 },
-});
+}));
 
 /** Every file under `root` with its size and mtime: a write anywhere changes this. */
 function snapshot(root) {

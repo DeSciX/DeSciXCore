@@ -7,8 +7,7 @@
  *   - the persisted `oauth` credential-block contract + freshness check
  *   - wallet.json: oauth block round-trip + API_KEY alias (read-normalize, write-mirror)
  *   - api-client: gcloud IAM seam REMOVED (anti-regression), OAuth bearer attach,
- *     ensureSession silent-refresh rotation persisted, refresh-failure fails loud once
- *     and never blocks the wallet-sig path
+ *     the silent refresh and refresh failure (now tests/session-renewal.test.js)
  */
 
 import { test } from 'node:test';
@@ -109,112 +108,19 @@ test('api-client: gcloud IAM seam is GONE (anti-regression, design §2.4 Option 
     assert.equal(typeof client[removed], 'undefined', `${removed} must stay deleted`);
   }
   assert.equal(typeof client._applyOAuthBearerIfAvailable, 'function');
-  assert.equal(typeof client._ensureOAuthAccessToken, 'function');
 });
 
-test('api-client: OAuth bearer attached only when a cached access token exists', () => {
+test('api-client: OAuth bearer attached only when a FRESH cached access token exists', () => {
   const client = new DeSciXApiClient();
   client.credentials = { oauth: null };
   const cfg1 = client._applyOAuthBearerIfAvailable({ headers: {} });
   assert.equal(cfg1.headers.Authorization, undefined);
 
-  client.credentials = { oauth: { access_token: 'cached-at' } };
+  client.credentials = { oauth: { access_token: 'cached-at', access_token_expires_at: new Date(Date.now() + 600000).toISOString() } };
   const cfg2 = client._applyOAuthBearerIfAvailable({});
   assert.equal(cfg2.headers.Authorization, 'Bearer cached-at');
 });
 
-test('ensureSession: expired access token silently refreshes, ROTATED pair persisted (§4.1 verify)', async () => {
-  // Stub AS: /oauth/token refresh_token grant returns a rotated pair.
-  let refreshCalls = 0;
-  let lastForm = null;
-  const server = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', () => {
-      lastForm = Object.fromEntries(new URLSearchParams(body));
-      refreshCalls++;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({
-        access_token: 'new-at-' + refreshCalls,
-        token_type: 'Bearer',
-        expires_in: 3600,
-        refresh_token: 'new-rt-' + refreshCalls,
-        scope: DEFAULT_OAUTH_SCOPE,
-      }));
-    });
-  });
-  await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const baseUrl = `http://127.0.0.1:${server.address().port}`;
-
-  const expiredOauth = {
-    client_id: 'client-3',
-    access_token: 'stale-at',
-    access_token_expires_at: new Date(Date.now() - 1000).toISOString(), // expired
-    refresh_token: 'old-rt',
-    scope: DEFAULT_OAUTH_SCOPE,
-    token_endpoint: `${baseUrl}/oauth/token`,
-  };
-  const dir = await makeTempWorkspace(makeWalletData({ oauth: expiredOauth }));
-
-  const client = new DeSciXApiClient({ baseUrl, workspaceRoot: dir });
-  await client.loadCredentials();
-  await client.ensureSession();
-
-  assert.equal(refreshCalls, 1, 'exactly one refresh call');
-  assert.equal(lastForm.grant_type, 'refresh_token');
-  assert.equal(lastForm.refresh_token, 'old-rt');
-  assert.equal(lastForm.client_id, 'client-3');
-  assert.equal(client.credentials.oauth.access_token, 'new-at-1');
-  assert.equal(client.credentials.oauth.refresh_token, 'new-rt-1', 'rotated refresh token adopted');
-
-  // Persisted back to wallet.json — losing the rotation would revoke the chain.
-  const persisted = await WalletFileManager.loadFromWorkspace(dir);
-  assert.equal(persisted.oauth.access_token, 'new-at-1');
-  assert.equal(persisted.oauth.refresh_token, 'new-rt-1');
-
-  // Fresh token now cached: a second ensureSession does NOT refresh again.
-  await client.ensureSession();
-  assert.equal(refreshCalls, 1, 'fresh token is not re-refreshed');
-
-  await new Promise(r => server.close(r));
-});
-
-test('ensureSession: refresh rejection fails loud ONCE and never blocks the wallet-sig path', async () => {
-  let refreshCalls = 0;
-  const server = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', () => {
-      refreshCalls++;
-      res.statusCode = 400;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ error: 'invalid_grant', error_description: 'refresh token revoked' }));
-    });
-  });
-  await new Promise(r => server.listen(0, '127.0.0.1', r));
-  const baseUrl = `http://127.0.0.1:${server.address().port}`;
-
-  const revokedOauth = {
-    client_id: 'client-4',
-    access_token: 'stale',
-    access_token_expires_at: new Date(Date.now() - 1000).toISOString(),
-    refresh_token: 'revoked-rt',
-    scope: 'mcp:read mcp:tools',
-    token_endpoint: `${baseUrl}/oauth/token`,
-  };
-  const dir = await makeTempWorkspace(makeWalletData({ oauth: revokedOauth }));
-  const client = new DeSciXApiClient({ baseUrl, workspaceRoot: dir });
-  await client.loadCredentials();
-
-  // Does not throw — wallet-sig session path stays viable (sessionToken present).
-  await client.ensureSession();
-  assert.equal(refreshCalls, 1);
-  assert.equal(client._oauthRefreshFailed, true);
-  assert.equal(client.credentials.accessToken, 'session-token-1', 'wallet-sig session untouched');
-
-  // Once-per-process: no refresh retry storm.
-  await client.ensureSession();
-  assert.equal(refreshCalls, 1, 'no second refresh attempt after hard failure');
-
-  await new Promise(r => server.close(r));
-});
+// The silent-refresh and refresh-failure behaviour moved to lib/session-renewal.js and is tested in
+// tests/session-renewal.test.js (the refresh persists the rotated pair atomically under the wallet lock; a dead
+// chain is a login, never a wallet-signature fallback).

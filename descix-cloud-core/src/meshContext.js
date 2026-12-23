@@ -23,7 +23,12 @@
 
 import crypto from 'crypto';
 import { randomUUID } from 'crypto';
-import { APP_ID_RE, APP_ID_MAX } from './naming/index.js';
+import {
+    APP_ID_RE, APP_ID_MAX, WRITE_WINDOW_PLATFORM_SCOPE, WRITE_WINDOW_APP_SCOPE_PREFIX, isWriteWindowScope, parseWriteWindowScope,
+} from './naming/index.js';
+
+// The scope rule is owned by naming (it is a registry-id rule); the mesh contract re-exports it.
+export { WRITE_WINDOW_PLATFORM_SCOPE, isWriteWindowScope, parseWriteWindowScope };
 
 /**
  * Typed field list of the canonical signed `_descix` envelope. This is THE
@@ -55,23 +60,12 @@ export const MESH_CTX_FIELDS = Object.freeze([
  */
 export const WRITE_WINDOW_FIELDS = Object.freeze(['id', 'scope', 'expires_at']);
 
-/** The platform scope of a write window. */
-export const WRITE_WINDOW_PLATFORM_SCOPE = 'platform';
-
 /** The scope of a write window over one app: `app:<app_id>`. The id obeys the one registry app-id rule (naming). */
 export function appWriteWindowScope(appId) {
     if (typeof appId !== 'string' || appId.length > APP_ID_MAX || !APP_ID_RE.test(appId)) {
         throw new MeshContextError(`appWriteWindowScope: ${JSON.stringify(appId)} is not a registry app id`, 'MESH_CTX_BAD_WRITE_WINDOW');
     }
-    return `app:${appId}`;
-}
-
-/** TRUE when `scope` is 'platform' or `app:<app_id>` with a registry-shaped app id. */
-export function isWriteWindowScope(scope) {
-    if (scope === WRITE_WINDOW_PLATFORM_SCOPE) return true;
-    if (typeof scope !== 'string' || !scope.startsWith('app:')) return false;
-    const appId = scope.slice(4);
-    return appId.length <= APP_ID_MAX && APP_ID_RE.test(appId);
+    return `${WRITE_WINDOW_APP_SCOPE_PREFIX}${appId}`;
 }
 
 /** Header names carrying the signature alongside the body-borne `_descix` bag. */
@@ -478,6 +472,7 @@ export default {
     WRITE_WINDOW_PLATFORM_SCOPE,
     appWriteWindowScope,
     isWriteWindowScope,
+    parseWriteWindowScope,
     requireWriteWindow,
     MESH_CTX_HEADERS,
     DEFAULT_MAX_SKEW_MS,

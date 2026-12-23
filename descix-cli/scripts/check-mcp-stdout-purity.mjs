@@ -38,6 +38,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setCredentialBlock } from '../lib/wallet-environment.js';
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const die = (m) => { console.error(`check-mcp-stdout-purity: ${m}`); process.exit(2); };
@@ -49,14 +50,18 @@ async function run(mode) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-purity-'));
     fs.mkdirSync(path.join(dir, '.descix'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.descix/workspace.json'), JSON.stringify({
-        version: '2.1', type: 'workspace', env: { products: [], apiUrl: 'http://127.0.0.1:9' },
+        version: '3.0', type: 'workspace', env: { apiUrl: 'http://127.0.0.1:9' },
     }));
     if (mode === 'invoke') {
-        fs.writeFileSync(path.join(dir, '.descix/wallet.json'), JSON.stringify({
-            userId: 'purity-harness-not-a-real-user',
+        // The login in a wallet is per origin: one for the origin this harness points the server at, with a session, so
+        // the tools/call goes out as a request (a wallet without a login for the origin stops before any request).
+        fs.writeFileSync(path.join(dir, '.descix/wallet.json'), JSON.stringify(setCredentialBlock({
             walletAddress: '0x0000000000000000000000000000000000000000',
             signature: '0x' + '00'.repeat(65),
-        }));
+        }, 'http://127.0.0.1:9', {
+            userId: 'purity-harness-not-a-real-user',
+            sessionToken: 'purity-harness-not-a-session',
+        })));
     }
     const env = { ...process.env, HOME: dir, USERPROFILE: dir };
     delete env.DESCIX_API_URL;

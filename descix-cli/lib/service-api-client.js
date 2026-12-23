@@ -25,6 +25,69 @@
 import { DeSciXApiClient } from './api-client.js';
 
 /**
+ * The service context's session renewal: the developer's wallet credential presented to
+ * `reconnect_by_wallet`. This is NOT the CLI's renewal (lib/session-renewal.js: OAuth chain + exchange). It
+ * exists only because an app microservice holds no OAuth chain and no wallet file; it is being replaced by
+ * per-app service accounts, and is kept here, apart from the CLI path, until then. Same two-method contract
+ * as SessionRenewal, so the api-client calls one interface.
+ */
+class ServiceSignatureRenewal {
+  constructor(client) { this.client = client; }
+
+  canRecover() { return !!(this.client.credentials?.walletAddress && this.client.credentials?.signature); }
+
+  async ensureFresh() {
+    if (this.client.credentials?.accessToken) return; // assumed valid; a 401 recovers
+    if (this.canRecover()) await this._reconnect();
+  }
+
+  async recover() {
+    this.client.credentials.accessToken = null;
+    await this._reconnect();
+    if (!this.client.credentials.accessToken) {
+      // Headless service context: no interactive device login is possible. Fail loud (no fallback).
+      throw new Error(
+        `[ServiceApiClient] reconnect_by_wallet failed: the developer credential (wallet_address + signature) ` +
+        `did not yield a session. Check the credential in dev-overrides.json (dev) / the secret (prod). ` +
+        `No interactive login fallback in a microservice.`
+      );
+    }
+  }
+
+  async renewNow() { await this.recover(); }
+
+  async _reconnect() {
+    try {
+      const result = await this.client.invokeRaw('reconnect_by_wallet', {
+        wallet_address: this.client.credentials.walletAddress,
+        signature: this.client.credentials.signature,
+      }, null, { skipSessionCheck: true });
+      const info = result.status === 'OK' ? result.message?.sessionInfo : null;
+      if (info?.access_token) {
+        this.client.credentials.accessToken = info.access_token;
+        if (info.id) this.client.credentials.userId = info.id;
+      }
+    } catch (error) {
+      // The actual request will fail with its own proper error.
+      console.error('[ApiClient] Failed to create session via wallet:', error.message);
+    }
+  }
+}
+
+/** The service-context client: the CLI client with the service's own session renewal and request body. */
+class ServiceApiClient extends DeSciXApiClient {
+  _makeRenewal() { return new ServiceSignatureRenewal(this); }
+
+  buildRequestBody(command, params = {}, credentials = null) {
+    const body = super.buildRequestBody(command, params, credentials);
+    const creds = credentials || this.credentials || {};
+    body.wallet_address = creds.walletAddress || null;
+    body.signature = creds.signature || null;
+    return body;
+  }
+}
+
+/**
  * Build a headless service-context api-client bound to a Core broker URL and the developer's
  * durable wallet credential.
  *
@@ -65,7 +128,7 @@ export function createServiceApiClient({ baseUrl, walletAddress, signature, user
 
   const origin = baseUrl.replace(/\/apifront\/?$/, '').replace(/\/$/, '');
 
-  const client = new DeSciXApiClient({ baseUrl: origin, serviceMode: true });
+  const client = new ServiceApiClient({ baseUrl: origin, serviceMode: true });
   // Provide the developer credential directly — NO wallet-file / workspace walk in a service.
   client.setCredentials({
     userId: userId || null,

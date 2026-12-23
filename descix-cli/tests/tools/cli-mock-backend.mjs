@@ -34,6 +34,9 @@
  *                 runAppInit reads); its params are printed as `MOCK params list_knowledge_bases <json>`.
  *   chat --apps — ask_multiple_apps, answered with CLI_MOCK_ASK_MULTI set; its `apps` param is
  *                 printed as `MOCK params ask_multiple_apps <json>`.
+ *   any command — CLI_MOCK_ANSWERS, the JSON of { <command>: { message } | { error: { message, code,
+ *                 status } } }: the named command answers that `message` (or throws that error), and its
+ *                 params are printed as `MOCK params <command> <json>`.
  * Every other command is refused loudly (a test that reaches one is wrong) — get_product_context
  * included, so a kb verb that could not name the app's community from its repo fails the test.
  */
@@ -125,6 +128,15 @@ register('data:text/javascript,' + encodeURIComponent(`
         '      if (mode === "no-share-url") return { status: "OK", message: { ...bag, created: true, share_url: null } };',
         '      if (mode === "off-domain") throw Object.assign(new Error("PROMOTION_TARGET_HOST: a WEB_PAGE target must be on descix.net or a subdomain of it (got example.com)."), { code: "PROMOTION_TARGET_HOST", status: 400 });',
         '      throw new Error("cli-mock-backend: unknown CLI_MOCK_REFERRAL " + mode);',
+        '    }',
+        '    if (process.env.CLI_MOCK_ANSWERS) {',
+        '      const answers = JSON.parse(process.env.CLI_MOCK_ANSWERS);',
+        '      if (Object.prototype.hasOwnProperty.call(answers, command)) {',
+        '        process.stderr.write("MOCK params " + command + " " + JSON.stringify(params) + "\\\\n");',
+        '        const a = answers[command];',
+        '        if (a.error) throw Object.assign(new Error(a.error.message), { code: a.error.code, status: a.error.status });',
+        '        return { status: "OK", message: a.message };',
+        '      }',
         '    }',
         '    throw new Error("cli-mock-backend: unexpected command " + command);',
         '  }',

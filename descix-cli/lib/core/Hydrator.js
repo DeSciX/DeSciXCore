@@ -760,7 +760,7 @@ export async function copyScaffold(scaffoldType, appPath, options = {}) {
       if (hasContent && !force) {
         throw new Error(
           `Target directory ${scaffoldType}/ already has content. ` +
-          `Use --force to overwrite.`
+          `--force overwrites the scaffold; it does not add a developer credential or repair a failed setup step.`
         );
       }
     }

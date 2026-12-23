@@ -30,11 +30,19 @@ async function tmpWalletPath(t) {
 }
 const exists = (p) => fsp.access(p).then(() => true, () => false);
 
-test('an empty signature THROWS naming the field, and writes nothing', async (t) => {
+test('a missing signature is allowed (the platform no longer has to deliver one): it saves, with no API_KEY alias', async (t) => {
+  const p = await tmpWalletPath(t);
+  assert.equal(await WalletFileManager.saveWalletFile(p, { walletAddress: ADDRESS, signature: null }), true);
+  const onDisk = JSON.parse(await readFile(p, 'utf8'));
+  assert.equal('API_KEY' in onDisk, false);
+  assert.equal((await WalletFileManager.loadWalletFile(p)).walletAddress, ADDRESS);
+});
+
+test('a signature that is not a string THROWS naming the field, and writes nothing', async (t) => {
   const p = await tmpWalletPath(t);
   await assert.rejects(
-    WalletFileManager.saveWalletFile(p, { walletAddress: ADDRESS, signature: null }),
-    (err) => { assert.match(err.message, /signature is empty/); return true; }
+    WalletFileManager.saveWalletFile(p, { walletAddress: ADDRESS, signature: 5 }),
+    (err) => { assert.match(err.message, /signature is not a string/); return true; }
   );
   assert.equal(await exists(p), false, 'a refused credential must not leave a file behind');
 });
@@ -72,15 +80,17 @@ test('control: a valid credential is written with mode 600 and the save resolves
 
 test('validateWalletFile agrees with the save (one owner of validity)', () => {
   assert.equal(WalletFileManager.validateWalletFile({ walletAddress: ADDRESS, signature: FIXTURE_SIGNATURE }), true);
-  assert.equal(WalletFileManager.validateWalletFile({ walletAddress: ADDRESS, signature: '' }), false);
-  assert.deepEqual(WalletFileManager.walletFileProblems({ walletAddress: ADDRESS, signature: '' }), ['signature is empty']);
+  assert.equal(WalletFileManager.validateWalletFile({ walletAddress: ADDRESS }), true);
+  assert.equal(WalletFileManager.validateWalletFile({ walletAddress: ADDRESS, signature: 5 }), false);
+  assert.deepEqual(WalletFileManager.walletFileProblems({ walletAddress: ADDRESS, signature: 5 }), ['signature is not a string']);
+  assert.deepEqual(WalletFileManager.walletFileProblems({ walletAddress: '' }), ['walletAddress is empty']);
 });
 
 test('login does not print success after a failed save, and fails with a named code (source gate)', async () => {
   // loginDevice drives a real browser ceremony, so this leg asserts the source: the success line
   // must sit AFTER a save that is wrapped to throw UNUSABLE_CLI_CREDENTIAL.
   const src = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'commands', 'auth.js'), 'utf8');
-  const save = src.indexOf('await WalletFileManager.saveWalletFile(walletPath, walletData);');
+  const save = src.indexOf('WalletFileManager.saveLogin(walletPath,');
   const code = src.indexOf("code: 'UNUSABLE_CLI_CREDENTIAL'", save);
   const success = src.indexOf("spinner.succeed(chalk.green('Login successful!'))", save);
   assert.ok(save > 0 && code > save && success > code, 'the save must be guarded before the success claim');

@@ -335,7 +335,10 @@ const NON_PARAM_IDENTIFIERS = new Set([
     // commands reached through execute_remote_command / the BEAST surface, not native tools
     'beast_rag_ingest', 'beast_seat_read',
     // commands reached through execute_remote_command, not native tools
-    'beast_get_dashboard', 'create_checkout_session', 'fetch_my_purchases',
+    'beast_get_dashboard', 'create_checkout_session', 'fetch_my_purchases', 'update_app',
+    // a PARAMETER OF A REMOTE COMMAND the description names (update_app's access switch, read by the
+    // app-record tools' callers rule), never a parameter of the tool being described
+    'records_service_only',
 ]);
 
 test('class guard: no tool documents a parameter it does not declare', () => {

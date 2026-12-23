@@ -2182,3 +2182,232 @@ test('negative controls: the reach and encapsulation scans FAIL on a module that
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
+
+// ------------------------------------------------------------------------- the one-time list rule
+// Removed after the 2026-11 cleanup run, with the list (src/operator ONE_TIME_LISTS).
+
+const LIST = 'prod-sdk-test-run-2026-11-15';
+const PROD_TARGET = { projectId: 'descix', databaseId: 'descix-prod', secretName: 'descix_config_prod' };
+const PROD_LAYER = Object.freeze({ env: 'prod', file: '/svc/defaults-config-prod.json', values: Object.freeze({ FIRESTORE_DATABASE_ID: 'descix-prod' }) });
+/** The USERS doc createTimes the measurement recorded, in list order (#1 .. #14). */
+const MEASURED_CREATED = [
+    '2026-11-15T20:29:36.982Z', '2026-11-15T20:30:50.976Z', '2026-11-15T20:34:18.244Z', '2026-11-15T20:34:46.085Z',
+    '2026-11-15T20:35:56.303Z', '2026-11-15T20:36:24.482Z', '2026-11-15T20:38:14.795Z', '2026-11-15T20:39:30.104Z',
+    '2026-11-15T20:40:55.847Z', '2026-11-15T20:42:20.232Z', '2026-11-15T20:43:48.333Z', '2026-11-15T20:45:00.841Z',
+    '2026-11-15T20:46:03.551Z', '2026-11-15T20:48:15.581Z',
+];
+/** The NOT-candidate the measurement names in full: an older real account re-keyed inside the window. */
+const REKEYED_REAL = 'pMMQNik5xfgC-gj-xmoQpQ1_AYY';
+/** A stand-in for the other NOT-candidate (created 16:52:29Z the same day; the measurement abbreviates its id). */
+const EARLIER_SAME_DAY = 'WuELh7-stand-in-os7vtg';
+
+const listed = () => P.normalizeOperatorAccountRule({ oneTimeList: LIST }, { env: 'prod' }).accounts;
+const bootProd = () => { booted = { DEPLOY_ENV: 'prod', envDefaultsLayer: () => PROD_LAYER }; fake.FakeCacheFirestore.prototype.db.databaseId = 'descix-prod'; };
+const listAdmin = (o = {}) => P.createAccountAdmin({ userOwner: P.userAccountOwner, storeOwners: [purchasesOwner(), productsOwner()], walletValueReader, env: 'prod', target: PROD_TARGET, rule: { oneTimeList: LIST }, ...o });
+const guardRefused = (guard) => (e) => { assert.equal(e.code, R().ACCOUNT_ONE_TIME_LIST_GUARD, e.message); assert.equal(e.details?.guard, guard, e.message); return true; };
+
+/** A throwaway passkey account as the measurement found it: no wallet for #1..#6, a wallet and its email for #7..#14. */
+function seedListed() {
+    fake.reset();
+    bootProd();
+    listed().forEach(({ accountId, verifiedEmail }, i) => {
+        const wallet = verifiedEmail ? `0x${String(i).padStart(40, '0')}` : null;
+        fake.put(U(accountId), {
+            id: accountId, auth_providers: ['powch'], user_info: { credentialId: accountId }, passkey: { credential_id: accountId, rp_id: 'powch.descix.net', counter: 1 },
+            ...(verifiedEmail ? { verified_email: verifiedEmail, email: verifiedEmail, wallet_address: wallet } : {}),
+        });
+        fake.setCreateTime(U(accountId), MEASURED_CREATED[i]);
+        fake.put(`${U(accountId)}/Sessions/tok-${i}`, { access_token: `tok-${i}`, user_id: accountId });
+        if (verifiedEmail) {
+            for (let n = 0; n < 8; n += 1) fake.put(`${U(accountId)}/Purchases/app${n}`, { ProductPath: `Community/daita/Apps/a${n}`, purchase_price: 0 });
+            fake.put(`WalletIndex/${wallet}`, { descix_user_id: accountId, wallet_address: wallet });
+        }
+    });
+    fake.put(U(REKEYED_REAL), { id: REKEYED_REAL, auth_providers: ['powch'], user_info: { credentialId: REKEYED_REAL }, passkey: { credential_id: REKEYED_REAL, source: 'recovered', registered_at: '2026-11-15T20:42:53Z' } });
+    fake.setCreateTime(U(REKEYED_REAL), '2026-09-15T01:27:54Z');
+    fake.put(U(EARLIER_SAME_DAY), { id: EARLIER_SAME_DAY, auth_providers: ['powch'], user_info: { credentialId: EARLIER_SAME_DAY } });
+    fake.setCreateTime(U(EARLIER_SAME_DAY), '2026-11-15T16:52:29Z');
+}
+
+test('one-time list: the constant is the measured 14 (ids unique, 6 without an email, 8 with one), its window the measured one', () => {
+    const accounts = listed();
+    assert.deepEqual(P.OPERATOR_ONE_TIME_LIST_NAMES, [LIST]);
+    assert.equal(accounts.length, 14);
+    assert.equal(new Set(accounts.map((a) => a.accountId)).size, 14);
+    assert.deepEqual(accounts.map((a) => a.verifiedEmail === null), [true, true, true, true, true, true, false, false, false, false, false, false, false, false]);
+    assert.ok(!accounts.some((a) => a.accountId === REKEYED_REAL));
+    assert.deepEqual({ ...P.normalizeOperatorAccountRule({ oneTimeList: LIST }, { env: 'prod' }).window }, { from: '2026-11-15T20:29:00.000Z', until: '2026-11-15T20:50:00.000Z' });
+});
+
+test('one-time list factory: selected by NAME on its env only; an unknown name, a mixed rule, ids passed in, or another env refuses before any read', () => {
+    bootProd();
+    let reads = 0;
+    fake.faults.read = () => { reads += 1; return false; };
+    for (const rule of [{ oneTimeList: 'prod-sdk-test-run' }, { oneTimeList: undefined }, { oneTimeList: listed().map((a) => a.accountId) }, { oneTimeList: LIST, ...CEO_RULE }, { oneTimeList: LIST, accounts: [{ accountId: REKEYED_REAL }] }, { oneTimeList: LIST, window: { from: '2000-01-01T00:00:00Z', until: '2100-01-01T00:00:00Z' } }]) {
+        assert.throws(() => listAdmin({ rule }), refusedWith(R().ACCOUNT_RULE_INVALID), JSON.stringify(rule).slice(0, 80));
+    }
+    seed(); // booted dev, the dev database
+    assert.throws(() => admin({ rule: { oneTimeList: LIST } }), (e) => refusedWith(R().ACCOUNT_RULE_INVALID)(e) && /list of prod accounts; this run names env "dev"/.test(e.message));
+    assert.doesNotThrow(() => admin(), 'negative control: the email rule still builds on dev');
+    bootProd();
+    assert.equal(reads, 0);
+    const a = listAdmin();
+    assert.deepEqual(a.rule, { oneTimeList: LIST, window: { from: '2026-11-15T20:29:00.000Z', until: '2026-11-15T20:50:00.000Z' } }, 'the instance shows the list by name, never as a rule a caller could edit');
+    assert.ok(Object.isFrozen(a.rule));
+});
+
+test('one-time list: all 14, with fixtures matching the measurement, list and plan clean; listing writes nothing', async () => {
+    seedListed();
+    const before = fake.snapshot();
+    const rows = await listAdmin().listAccounts();
+    assert.deepEqual(rows.map((r) => r.accountId), listed().map((a) => a.accountId), '14 rows, in list order');
+    assert.deepEqual(rows.filter((r) => r.refused !== null).map((r) => [r.accountId, r.refused]), []);
+    assert.deepEqual(rows.map((r) => r.email), listed().map((a) => a.verifiedEmail));
+    assert.deepEqual(rows.map((r) => r.createdAt), MEASURED_CREATED);
+    assert.ok(rows.every((r) => Array.isArray(r.duplicatesOf) && r.duplicatesOf.length === 0), 'six accounts without an email are not each other\'s duplicates');
+    assert.deepEqual(fake.snapshot(), before);
+    assert.equal(fake.log.length, 0);
+    for (const { accountId } of listed()) {
+        const plan = await listAdmin().planDelete({ accountId });
+        assert.deepEqual(plan.blockers, [], `${accountId}: ${JSON.stringify(plan.blockers)}`);
+        assert.equal(plan.refused, false);
+    }
+});
+
+test('one-time list: an id not in the list is refused ACCOUNT_NOT_IN_RULE (negative control: the same doc under a listed id plans)', async () => {
+    seedListed();
+    const [, , , , , , seventh] = listed();
+    const stranger = 'U3RyYW5nZXJJbldpbmRvdw';
+    fake.put(U(stranger), { ...fake.get(U(seventh.accountId)), id: stranger, user_info: { credentialId: stranger } });
+    fake.setCreateTime(U(stranger), '2026-11-15T20:40:00.000Z');
+    await assert.rejects(listAdmin().planDelete({ accountId: stranger }), (e) => refusedWith(R().ACCOUNT_NOT_IN_RULE)(e) && /not in the one-time list/.test(e.message));
+    await assert.doesNotReject(listAdmin().planDelete({ accountId: seventh.accountId }));
+    assert.ok(!(await listAdmin().listAccounts()).some((r) => r.accountId === stranger), 'the listing reads only the list');
+});
+
+test('one-time list: the two NOT-candidates are refused, even with a creation time moved inside the window', async () => {
+    seedListed();
+    for (const id of [REKEYED_REAL, EARLIER_SAME_DAY]) {
+        await assert.rejects(listAdmin().planDelete({ accountId: id }), refusedWith(R().ACCOUNT_NOT_IN_RULE), id);
+        fake.setCreateTime(U(id), '2026-11-15T20:42:53.000Z');
+        await assert.rejects(listAdmin().planDelete({ accountId: id }), refusedWith(R().ACCOUNT_NOT_IN_RULE), `${id} in the window`);
+    }
+    const rows = await listAdmin().listAccounts();
+    assert.equal(rows.length, 14);
+    assert.ok(!rows.some((r) => [REKEYED_REAL, EARLIER_SAME_DAY].includes(r.accountId)));
+});
+
+test('one-time list: a listed id created outside the window, or whose view has no createTime, is refused ACCOUNT_ONE_TIME_LIST_GUARD (negative control: the window\'s edges inside pass)', async () => {
+    seedListed();
+    const { accountId } = listed()[0];
+    for (const [created, guard] of [['2026-11-15T20:28:59.999Z', 'created_outside_window'], ['2026-11-15T20:50:00.000Z', 'created_outside_window'], ['2026-11-16T20:30:00.000Z', 'created_outside_window'], [null, 'created_unknown']]) {
+        fake.setCreateTime(U(accountId), created);
+        await assert.rejects(listAdmin().planDelete({ accountId }), guardRefused(guard), String(created));
+        const row = (await listAdmin().listAccounts()).find((r) => r.accountId === accountId);
+        assert.deepEqual([row.refused?.code, row.refused?.guard], [R().ACCOUNT_ONE_TIME_LIST_GUARD, guard], 'listed as refused with its guard, not dropped');
+    }
+    for (const created of ['2026-11-15T20:29:00.000Z', '2026-11-15T20:49:59.999Z']) {
+        fake.setCreateTime(U(accountId), created);
+        await assert.doesNotReject(listAdmin().planDelete({ accountId }), created);
+    }
+});
+
+test('one-time list: the window is judged by the server createTime, never a document field (a doc field claiming the window does not pass)', async () => {
+    seedListed();
+    const { accountId } = listed()[0];
+    fake.put(U(accountId), { ...fake.get(U(accountId)), created_at: '2026-11-15T20:30:00Z', createdAt: '2026-11-15T20:30:00Z', createTime: '2026-11-15T20:30:00Z' });
+    fake.setCreateTime(U(accountId), '2026-11-17T00:00:00Z');
+    await assert.rejects(listAdmin().planDelete({ accountId }), guardRefused('created_outside_window'));
+});
+
+test('one-time list: a listed id whose verified email differs from the recorded one is refused, including one that later GAINED an email or lost it (negative control: the recorded email passes)', async () => {
+    seedListed();
+    const sixth = listed()[5];   // recorded with no email
+    const seventh = listed()[6]; // recorded with its email
+    const cases = [
+        [sixth.accountId, { verified_email: 'operator+x@example.org' }, 'a no-email account that gained one (even one the email rule names)'],
+        [seventh.accountId, { verified_email: 'operator@example.org' }, 'another address'],
+        [seventh.accountId, { verified_email: `${seventh.verifiedEmail}.invalid` }, 'a near miss'],
+        [seventh.accountId, { verified_email: null }, 'an emailed account that lost it'],
+    ];
+    for (const [id, patch, why] of cases) {
+        seedListed();
+        fake.put(U(id), { ...fake.get(U(id)), ...patch });
+        await assert.rejects(listAdmin().planDelete({ accountId: id }), guardRefused('email_mismatch'), why);
+        const row = (await listAdmin().listAccounts()).find((r) => r.accountId === id);
+        assert.equal(row.refused?.guard, 'email_mismatch', why);
+        assert.ok(!JSON.stringify(row).includes('operator'), 'the refusal never prints the account\'s address');
+    }
+    seedListed();
+    fake.put(U(seventh.accountId), { ...fake.get(U(seventh.accountId)), verified_email: seventh.verifiedEmail.toUpperCase() });
+    await assert.doesNotReject(listAdmin().planDelete({ accountId: seventh.accountId }), 'the platform\'s normalized form of the recorded email passes');
+    await assert.doesNotReject(listAdmin().planDelete({ accountId: sixth.accountId }));
+});
+
+test('one-time list: every existing blocker still blocks a listed id (roles, paid purchase, owned product, wallet value, unmeasured wallet); commit refuses (negative control: clean, it commits DELETED)', async () => {
+    const seventh = listed()[6];
+    const id = seventh.accountId;
+    const cases = [
+        [R().ACCOUNT_HOLDS_ROLES, () => fake.put(U(id), { ...fake.get(U(id)), roles: { community_daita_chat: { acquired_date: Timestamp.now() } } })],
+        [R().ACCOUNT_PAID_PURCHASES, () => fake.put(`${U(id)}/Purchases/paid`, { purchase_price: 5 })],
+        [R().ACCOUNT_OWNS_PRODUCTS, () => fake.put('Community/egpt/Apps/x', { owner_id: id })],
+        [R().ACCOUNT_WALLET_HOLDS_VALUE, () => { walletAnswer = { measured: true, holdsValue: true, summary: '1 POL', scope: SCOPE }; }],
+        [R().ACCOUNT_WALLET_VALUE_UNMEASURED, () => { walletAnswer = undefined; }],
+    ];
+    for (const [code, apply] of cases) {
+        seedListed();
+        walletAnswer = { measured: true, holdsValue: false, summary: 'empty', scope: SCOPE };
+        apply();
+        const a = listAdmin();
+        const plan = await a.planDelete({ accountId: id });
+        assert.deepEqual(plan.blockers.map((b) => b.code), [code]);
+        await assert.rejects(a.commitDelete({ planId: plan.planId, confirmAccountId: id, receipt: keeper() }), refusedWith(code));
+        assert.ok(fake.get(U(id)), 'nothing was deleted');
+    }
+    seedListed();
+    walletAnswer = { measured: true, holdsValue: false, summary: 'empty', scope: SCOPE };
+    const a = listAdmin();
+    const plan = await a.planDelete({ accountId: id });
+    const res = await a.commitDelete({ planId: plan.planId, confirmAccountId: id, receipt: keeper() });
+    assert.equal(res.outcome, P.DELETE_OUTCOME.DELETED, `${res.line} ${res.notes.join(' | ')}`);
+    const rows = await listAdmin().listAccounts();
+    assert.equal(rows.length, 14, 'a deleted account is still a row');
+    assert.deepEqual(rows.find((r) => r.accountId === id).refused, { code: R().ACCOUNT_NOT_FOUND, detail: 'no USERS doc' });
+});
+
+test('one-time list: a guard re-checked at commit refuses ACCOUNT_ONE_TIME_LIST_GUARD when the account changed after the plan', async () => {
+    seedListed();
+    walletAnswer = { measured: true, holdsValue: false, summary: 'empty', scope: SCOPE };
+    const { accountId } = listed()[0];
+    const a = listAdmin();
+    const plan = await a.planDelete({ accountId });
+    fake.put(U(accountId), { ...fake.get(U(accountId)), verified_email: 'someone@example.org' });
+    await assert.rejects(a.commitDelete({ planId: plan.planId, confirmAccountId: accountId, receipt: keeper() }), guardRefused('email_mismatch'));
+    assert.ok(fake.get(U(accountId)));
+});
+
+test('one-time list: merge, commit-merge and rollback refuse ACCOUNT_RULE_INVALID before any read (negative control: the email rule reaches its own refusal)', async () => {
+    seedListed();
+    let reads = 0;
+    fake.faults.read = () => { reads += 1; return false; };
+    const a = listAdmin();
+    const [x, y] = listed();
+    for (const act of [() => a.planMerge({ fromAccountId: x.accountId, intoAccountId: y.accountId }), () => a.commitMerge({ planId: 'p' }), () => a.rollbackMerge({ receipt: {} })]) {
+        await assert.rejects(act(), (e) => refusedWith(R().ACCOUNT_RULE_INVALID)(e) && /refused under the one-time list rule/.test(e.message));
+    }
+    assert.equal(reads, 0);
+    seed();
+    await assert.rejects(admin().commitMerge({ planId: 'p' }), refusedWith(R().ACCOUNT_PLAN_STALE));
+});
+
+test('one-time list: a malformed stamp on a listed account is a refused row, the other 13 still listed; a failed read fails the listing loud', async () => {
+    seedListed();
+    const { accountId } = listed()[2];
+    fake.put(U(accountId), { ...fake.get(U(accountId)), admin_delete: true });
+    const rows = await listAdmin().listAccounts();
+    assert.equal(rows.length, 14);
+    assert.equal(rows.find((r) => r.accountId === accountId).refused.code, R().ACCOUNT_STAMP_MALFORMED);
+    assert.equal(rows.filter((r) => r.refused === null).length, 13);
+    fake.faults.read = (p) => p === U(listed()[4].accountId);
+    await assert.rejects(listAdmin().listAccounts(), refusedWith(R().ACCOUNT_STORE_READ_FAILED));
+});

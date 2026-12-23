@@ -43,12 +43,13 @@ import { runHealth } from '../lib/commands/health.js';
 import * as kbCommands from '../lib/commands/kb.js';
 import { runKbCreate } from '../lib/commands/kb-create.js';
 import { runReferralCreate } from '../lib/commands/referral-create.js';
+import { runAppAccessGrant, revokeAccessParams, runAppAccessRevoke, runAppAccessList, runAppAccessMe, setInviteOnlyParams, runSetInviteOnly } from '../lib/commands/app-access.js';
 import { kbVectorCell, kbCountSource } from '../lib/commands/kb-list-render.js';
 import * as corpusCommands from '../lib/commands/corpus.js';
 import * as modelConfigCommands from '../lib/commands/model-config.js';
 import { applyVisibility } from '../lib/command-visibility.js';
 import { readCommandSurface } from '../lib/command-surface-cache.js';
-import { progress } from '../lib/output.js';
+import { progress, codedErrorMessage } from '../lib/output.js';
 import { runMediaUpload } from '../lib/commands/media-upload.js';
 import { runMediaList, runMediaDelete } from '../lib/commands/media-assets.js';
 import { runMediaLink } from '../lib/commands/media-link.js';
@@ -164,7 +165,8 @@ program
   .description('Authenticate with DeSciX via device login (opens browser)')
   .option('-u, --url <url>', 'API URL override')
   .option('--wallet', 'Use direct wallet connection (advanced, not yet implemented)')
-  .option('--no-oauth', 'Skip the OAuth long-lived token leg (wallet-signature login only)')
+  .option('--no-oauth', 'Skip the OAuth login leg (refused unless --accept-no-renewal is also given: the session then cannot renew)')
+  .option('--accept-no-renewal', 'With --no-oauth: acknowledge that the session cannot renew and a new descix login is needed when it ends')
   .option('--scope <scope>', 'OAuth scope to request (default: mcp:read mcp:tools mcp:write mcp:admin)')
   .action(async (options) => {
     try {
@@ -237,7 +239,7 @@ program
 
 program
   .command('reconnect')
-  .description('Reconnect using saved wallet credentials')
+  .description('Renew the session now from your OAuth login (no browser, no wallet signature)')
   .action(async () => {
     try {
       await authCommands.reconnect();
@@ -1254,7 +1256,7 @@ appCommand
 
 appCommand
   .command('invite')
-  .description('Generate invite links to share your app')
+  .description('Generate invite links to share your app (an invite-only app is refused 409 APP_INVITE_ONLY: invite by email with `descix app access grant`)')
   .requiredOption('-a, --app <id>', 'App ID')
   .option('--type <type>', 'Invite type: try or install', 'install')
   .option('--hint <text>', 'Context for the AI agent (e.g., "Physics students, no coding background")')
@@ -1263,19 +1265,115 @@ appCommand
     try {
       const apiClient = new DeSciXApiClient();
       await requireAuth(apiClient);
-      const result = await apiClient.invoke('create_app_invite', {
+      const response = await apiClient.invoke('create_app_invite', {
         app_id: options.app,
         invite_type: options.type,
         agent_hint: options.hint,
         expires_in: options.expires
       });
+      const result = response?.message;
+      if (!result || typeof result.try_url !== 'string' || typeof result.install_url !== 'string') {
+        throw new Error(`create_app_invite returned no invite links: ${JSON.stringify(response)}`);
+      }
       console.log(`\nInvite created for ${options.app}\n`);
       console.log(`  Try (browser):     ${result.try_url}`);
       console.log(`  Install (VS Code): ${result.install_url}`);
       console.log(`  Expires: ${result.expires_at}`);
       console.log(`  Token: ${result.token}\n`);
     } catch (error) {
-      console.error(chalk.red(`\n❌ ${error.message}\n`));
+      console.error(chalk.red(`\n❌ ${codedErrorMessage(error)}\n`));
+      process.exit(1);
+    }
+  });
+
+// descix app set-invite-only — the app's entry rule (backend update_app invite_only).
+// Body: lib/commands/app-access.js.
+appCommand
+  .command('set-invite-only')
+  .description('App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): make an app invite-only or not. true: only app admins and the addresses granted with `descix app access grant` may enter the app (its pages stay public); false: entry follows the app\'s usual rules. Needs a backend with app-level invites; an older backend refuses it with INVALID_PARAMS (unknown parameter invite_only).')
+  .argument('<state>', 'true or false; any other value is refused')
+  .requiredOption('-a, --app <id>', 'App ID')
+  .action(async (state, options) => {
+    try {
+      const params = setInviteOnlyParams(state, options);
+      const apiClient = new DeSciXApiClient();
+      await requireAuth(apiClient);
+      await runSetInviteOnly(apiClient, params);
+    } catch (error) {
+      console.error(chalk.red(`\n\u274c ${codedErrorMessage(error)}\n`));
+      process.exit(1);
+    }
+  });
+
+// descix app access — app-level access by email (backend grant_app_access, revoke_app_access,
+// list_app_access, get_my_app_access). Bodies and contract: lib/commands/app-access.js.
+const appAccessCommand = appCommand
+  .command('access')
+  .description('Invite people to an app by email, revoke grants (by email or grant id, including grants made by invite links), list the grants, and read your own access. These verbs need a backend with app-level invites; on an older backend `me` is refused COMMAND_NOT_FOUND, `grant --resend` is refused INVALID_PARAMS (unknown parameter resend), and grant, revoke and list are for the app owner only');
+
+appAccessCommand
+  .command('grant')
+  .description('App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): grant an email access to an app. The grant becomes active when a signed-in user with that verified email next uses the app. On an invite-only app one invite email is sent; on any other app none is. A recorded grant always exits 0: an invite email that was refused (rate limit) or failed is reported on stderr (retry it with --resend)')
+  .requiredOption('-a, --app <id>', 'App ID')
+  .requiredOption('--email <addr>', 'The email address to invite')
+  .option('--resend', 'Send the invite email again to an address that already holds a pending or active grant')
+  .action(async (options) => {
+    try {
+      const apiClient = new DeSciXApiClient();
+      await requireAuth(apiClient);
+      await runAppAccessGrant(apiClient, options);
+    } catch (error) {
+      console.error(chalk.red(`\n\u274c ${codedErrorMessage(error)}\n`));
+      process.exit(1);
+    }
+  });
+
+appAccessCommand
+  .command('revoke')
+  .description('App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): revoke an access grant on an app, named by exactly one of --email (an email grant) or --grant-id (any grant, including one made by an invite link, as `descix app access list` shows it); it takes effect on the holder\'s next call. A backend without member invite links refuses --grant-id with INVALID_PARAMS')
+  .requiredOption('-a, --app <id>', 'App ID')
+  .option('--email <addr>', 'The email address whose grant to revoke (not with --grant-id)')
+  .option('--grant-id <id>', 'The grant_id to revoke, from `descix app access list` (not with --email)')
+  .action(async (options) => {
+    try {
+      const params = revokeAccessParams(options);
+      const apiClient = new DeSciXApiClient();
+      await requireAuth(apiClient);
+      await runAppAccessRevoke(apiClient, params);
+    } catch (error) {
+      console.error(chalk.red(`\n\u274c ${codedErrorMessage(error)}\n`));
+      process.exit(1);
+    }
+  });
+
+appAccessCommand
+  .command('list')
+  .description('App admins (the app owner, an app group admin, the community owner or a manager, or a platform admin): list the access grants on an app (one row per grant, showing the fields the backend returns; a link grant shows no email)')
+  .requiredOption('-a, --app <id>', 'App ID')
+  .option('--json', 'Print the server\'s { app_id, grants } object unchanged (for scripting)')
+  .action(async (options) => {
+    try {
+      const apiClient = new DeSciXApiClient();
+      await requireAuth(apiClient);
+      await runAppAccessList(apiClient, options);
+    } catch (error) {
+      console.error(chalk.red(`\n\u274c ${codedErrorMessage(error)}\n`));
+      process.exit(1);
+    }
+  });
+
+appAccessCommand
+  .command('me')
+  .description('Any signed-in user: your own access to an app (may_enter, and every field the server reports with it), as the server returns it')
+  .requiredOption('-a, --app <id>', 'App ID')
+  .option('--json', 'Print the server\'s object unchanged (for scripting)')
+  .action(async (options) => {
+    try {
+      const apiClient = new DeSciXApiClient();
+      await requireAuth(apiClient);
+      await runAppAccessMe(apiClient, options);
+    } catch (error) {
+      console.error(chalk.red(`\n\u274c ${codedErrorMessage(error)}\n`));
       process.exit(1);
     }
   });
@@ -2923,38 +3021,60 @@ microserviceCommand
         console.warn(chalk.yellow(`  ⚠ Could not update manifest.json: ${err.message}`));
       }
 
-      // 3. Inject Credentials into dev-overrides.json
+      // 3. Inject Credentials into dev-overrides.json. The owner credential is THIS origin's login: never another
+      // origin's address or signature. Whatever stops it from being written is named, and the command exits non-zero:
+      // a scaffold without a developer credential is not a finished setup.
+      let credentialProblem = null;
+      const { loginCommandFor } = await import('../lib/wallet-environment.js');
       try {
         const apiClient = new DeSciXApiClient();
         const credentials = await apiClient.loadCredentials();
-        
-        if (credentials) {
-          const overrides = {
-            CORE_API_URL: apiClient.baseUrl ? `${apiClient.baseUrl}/apifront` : undefined,
-            OWNER_WALLET_ADDRESS: credentials.walletAddress,
-            OWNER_SIGNATURE: credentials.signature,
-            OWNER_USER_ID: credentials.userId
-          };
-          
-          // Merge with existing overrides if any
-          let existingOverrides = {};
-          try {
-            const content = await fs.readFile(overridesPath, 'utf-8');
-            existingOverrides = JSON.parse(content);
-          } catch {}
-          
-          await fs.writeFile(overridesPath, JSON.stringify({ ...existingOverrides, ...overrides }, null, 2));
-          console.log(chalk.gray(`  ✓ Injected owner credentials into dev-overrides.json`));
+
+        if (!credentials) {
+          throw new Error(`there is no wallet.json in this workspace, so there is no login for ${apiClient.baseUrl}; run '${loginCommandFor(apiClient.baseUrl)}'`);
         }
+        if (credentials.login?.missing) {
+          throw new Error(`this workspace has no login for ${apiClient.baseUrl}; run '${credentials.login.command}'`);
+        }
+        if (!credentials.signature) {
+          throw new Error(
+            `the login for ${apiClient.baseUrl} carries no wallet signature (new logins carry none), so OWNER_SIGNATURE cannot be written. ` +
+            `A service that authenticates with a developer signature cannot be set up from a new login; per-app service accounts replace it and are not available yet.`
+          );
+        }
+        const overrides = {
+          CORE_API_URL: apiClient.baseUrl ? `${apiClient.baseUrl}/apifront` : undefined,
+          OWNER_WALLET_ADDRESS: credentials.walletAddress,
+          OWNER_SIGNATURE: credentials.signature,
+          OWNER_USER_ID: credentials.userId
+        };
+
+        // Merge with existing overrides if any
+        let existingOverrides = {};
+        try {
+          const content = await fs.readFile(overridesPath, 'utf-8');
+          existingOverrides = JSON.parse(content);
+        } catch {}
+
+        await fs.writeFile(overridesPath, JSON.stringify({ ...existingOverrides, ...overrides }, null, 2));
+        console.log(chalk.gray(`  ✓ Injected owner credentials into dev-overrides.json`));
       } catch (err) {
-        console.warn(chalk.yellow(`  ⚠ Could not update dev-overrides.json: ${err.message}`));
+        credentialProblem = err.message;
       }
-      
-      console.log(chalk.green(`\n✅ Microservice scaffold added (${stats.copied} files)\n`));
-      console.log(chalk.gray('  Next steps:'));
-      console.log(chalk.gray('  - Edit manifest.json to define your commands'));
-      console.log(chalk.gray('  - Implement handlers in services/commandHandlers/'));
-      console.log(chalk.gray('  - Run descix microservice register to register with gateway\n'));
+
+      if (credentialProblem) {
+        console.error(chalk.red(`\n❌ Microservice scaffold added (${stats.copied} files) WITHOUT a developer credential: ${credentialProblem}\n`));
+        console.error(chalk.gray(`  Written: the scaffold in ${microserviceDir} (defaults-config.json and manifest.json carry the port). Not written: OWNER_WALLET_ADDRESS, OWNER_SIGNATURE and OWNER_USER_ID in ${overridesPath}.`));
+        console.error(chalk.gray('  Re-running this command is refused while that folder has content. A developer credential, if you hold one, goes into that file by hand under those three keys.'));
+        console.error(chalk.gray('  A new login carries no wallet signature; per-app service accounts replace the developer signature and are not available yet.\n'));
+        process.exitCode = 1;
+      } else {
+        console.log(chalk.green(`\n✅ Microservice scaffold added (${stats.copied} files)\n`));
+        console.log(chalk.gray('  Next steps:'));
+        console.log(chalk.gray('  - Edit manifest.json to define your commands'));
+        console.log(chalk.gray('  - Implement handlers in services/commandHandlers/'));
+        console.log(chalk.gray('  - Run descix microservice register to register with gateway\n'));
+      }
     } catch (error) {
       console.error(chalk.red(`\n❌ ${error.message}\n`));
       process.exit(1);
@@ -3417,8 +3537,7 @@ the platform domain, an unknown channel) exits 1 with its code.`)
       await requireAuth(apiClient);
       await runReferralCreate(apiClient, options);
     } catch (error) {
-      const coded = error.code && !String(error.message).startsWith(`${error.code}:`) ? `${error.code}: ` : '';
-      console.error(chalk.red(`\n\u274c ${coded}${error.message}\n`));
+      console.error(chalk.red(`\n\u274c ${codedErrorMessage(error)}\n`));
       process.exit(1);
     }
   });
@@ -4439,6 +4558,7 @@ program
     try {
       const { generateAgentFiles, generateMcpConfig, generateClaudeCodeMcpConfig } = await import('../lib/agent-files.js');
       const { WalletFileManager } = await import('../lib/wallet-file.js');
+      const { getCredentialBlock } = await import('../lib/wallet-environment.js');
 
       console.log(chalk.cyan('\n🚀 DeSciX Quickstart\n'));
 
@@ -4449,8 +4569,11 @@ program
       let needsLogin = true;
       try {
         const wallet = await WalletFileManager.loadWalletFile(walletPath);
-        if (wallet && WalletFileManager.hasValidSession(wallet)) {
-          console.log(chalk.green(`✓ Already authenticated as ${wallet.userId}`));
+        // the login in a wallet is per origin: judged at the origin this invocation resolved
+        const quickstartClient = new DeSciXApiClient({ baseUrl: options.url });
+        await quickstartClient.ensureBaseUrl();
+        if (wallet && WalletFileManager.hasValidSession(wallet, quickstartClient.baseUrl)) {
+          console.log(chalk.green(`✓ Already authenticated as ${getCredentialBlock(wallet, quickstartClient.baseUrl).userId}`));
           needsLogin = false;
         }
       } catch { /* no wallet */ }

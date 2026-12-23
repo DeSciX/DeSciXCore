@@ -1,6 +1,6 @@
 {
   "name": "@descix/platform-api",
-  "version": "5.3.1",
+  "version": "5.3.2",
   "description": "Shared platform infrastructure: Firestore models, auth/session, permissions, entitlements, email",
   "repository": {
     "type": "git",
@@ -11,8 +11,10 @@
   "main": "src/index.js",
   "scripts": {
     "test:migration-receipt-email": "node --test --experimental-test-module-mocks tests/migration-receipt-email.test.js",
+    "test:workspace-credentials": "node --test --experimental-test-module-mocks tests/workspace-credentials.test.js",
     "test:email-identity": "node --test --experimental-test-module-mocks tests/email-identity-owner.test.js",
     "test:user-recovery": "node --test --experimental-test-module-mocks tests/user-recovery-confirmed-owner.test.js",
+    "test:wallet-challenge": "node --test tests/wallet-challenge.test.js",
     "test:account-admin": "node --test --experimental-test-module-mocks tests/account-admin.test.js tests/operator-guards.test.js"
   },
   "exports": {
@@ -20,6 +22,7 @@
     "./models": "./src/models/index.js",
     "./auth": "./src/auth/index.js",
     "./email": "./src/email/index.js",
+    "./workspace-credentials": "./src/workspace/credentials.js",
     "./permissions": "./src/permissions/index.js",
     "./entitlements": "./src/entitlements/index.js",
     "./fabric": "./src/fabric/index.js",
@@ -28,7 +31,9 @@
     "./naming": "./src/naming/index.js",
     "./service-bootstrap": "./src/service-bootstrap/index.js",
     "./operator": "./src/operator/index.js",
-    "./account-admin": "./src/account-admin/index.js"
+    "./account-admin": "./src/account-admin/index.js",
+    "./challenge": "./src/challenge/index.js",
+    "./challenge-text": "./src/challenge/hidden-text.js"
   },
   "files": [
     "src"
@@ -45,7 +50,9 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
-    "@descix/cloud-core": "^2.1.0",
+    "@aws-sdk/client-sesv2": "^3.1195.0",
+    "@descix/cloud-core": "^2.4.0",
+    "ethers": "^6.13.4",
     "google-auth-library": "^10.5.0",
     "googleapis": "^169.0.0"
   }

@@ -55,7 +55,12 @@ export {
     operatorEmailAllowed,
     operatorEmailRuleForAddress,
     operatorEmailRulePrefixes,
-    assertOperatorTarget
+    assertOperatorTarget,
+    // Removed after the 2026-11 cleanup run (the one-time list rule form).
+    OneTimeListGuard,
+    OPERATOR_ONE_TIME_LIST_NAMES,
+    normalizeOperatorAccountRule,
+    operatorAccountVerdict
 } from './operator/index.js';
 // The database an operator run on an env must target, measured from the booted cloud-core config.
 export { bootedEnvDatabaseId } from './operator/booted-database.js';
@@ -103,6 +108,13 @@ export {
 // Auth
 export {
     createUserSession,
+    mintHostSession,
+    deriveAppSession,
+    revokeAppSession,
+    AppSessionError,
+    AppSessionRefusal,
+    MAX_APP_SESSIONS_PER_ROOT,
+    REVOKE_USER_SCAN_LIMIT,
     sendEmailVerification,
     verifyEmailCode,
     assertEmailVerifiedFor,
@@ -119,8 +131,12 @@ export {
     sendMigrationQueued,
     normalizeEmail,
     isValidEmail,
+    mailboxAddress,
+    encodeSubject,
     maskEmail,
-    base64UrlEncode
+    htmlToPlainText,
+    MAIL_CONFIG_KEYS,
+    normalizeMailConfig
 } from './email/index.js';
 
 // Permissions
@@ -182,3 +198,24 @@ export {
     SERVICE_NOT_ROUTABLE,
     requireServiceOrigin
 } from './naming/index.js';
+
+// The wallet challenge text: THE builder, parser and EIP-191 check every challenge purpose shares
+// (also at @descix/platform-api/challenge). The nonce store is the platform's, not this package's.
+export {
+    CHALLENGE_PURPOSES,
+    CHALLENGE_FIELDS,
+    CHALLENGE_REFUSAL,
+    CHALLENGE_CHAIN_ID,
+    WRITE_WINDOW_MAX_SECONDS,
+    CHALLENGE_CLOCK_SKEW_SECONDS,
+    HIDDEN_TEXT_CHARS,
+    hasHiddenText,
+    isIllFormedText,
+    ChallengeError,
+    newChallengeNonce,
+    buildChallengeText,
+    parseChallengeText,
+    assertChallengeAcceptable,
+    recoverChallengeSigner,
+    verifyChallengeSignature
+} from './challenge/index.js';

@@ -379,10 +379,16 @@ passkeys and the wallet. Your app never talks to Powch directly and cannot read
 its DOM — that isolation is the point.
 
 ```js
-await DeSciX.powch.login();
-const address = DeSciX.powch.getAddress();
-const sig     = await DeSciX.powch.signMessage('hello', address);
+DeSciX.powch.on('auth', async ({ signedIn, address }) => {
+  if (!signedIn || !address) return;
+  const sig = await DeSciX.powch.signMessage('hello', address);
+});
+await DeSciX.powch.login({ require: ['wallet_address'] });
 ```
+
+`login()` resolving does not mean the shell reports signed in yet: `signedIn` arrives on
+the `'auth'` event, so act there, not on the line after `login()`. `getAddress()` is `null`
+unless the sign-in asked for the address with `require: ['wallet_address']`.
 
 `login` · `logout` · `sign` · `signTransaction` · `signMessage` ·
 `signTypedData` · `send` · `receive` · `open` · `isAuthenticated()` ·

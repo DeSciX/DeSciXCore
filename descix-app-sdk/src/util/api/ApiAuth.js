@@ -10,6 +10,20 @@ import {
 
 let walletConfigCache = null;
 
+/**
+ * The ERROR result of an approval call (device login, connect ceremony) that failed: the error's message, and
+ * the server's refusal `code` and HTTP status (makeCommandRequestJSON puts them on the error it throws) when
+ * the error carries them, as `code` and `httpStatus` (`status` is the ResponseStatus).
+ */
+function approvalRefusal(error, fallbackMessage) {
+  return {
+    status: ResponseStatus.ERROR,
+    message: error?.message || fallbackMessage,
+    ...(typeof error?.code === 'string' && error.code ? { code: error.code } : {}),
+    ...(Number.isInteger(error?.status) ? { httpStatus: error.status } : {}),
+  };
+}
+
 export async function getWalletConfig() {
   if (walletConfigCache) return walletConfigCache;
   try {
@@ -84,7 +98,7 @@ export async function completeDeviceLogin(params) {
     return { status: ResponseStatus.ERROR, message: data?.message || 'Failed to complete device login' };
   } catch (error) {
     console.error('Network error completing device login:', error);
-    return { status: ResponseStatus.ERROR, message: error.message || 'Failed to complete device login' };
+    return approvalRefusal(error, 'Failed to complete device login');
   }
 }
 
@@ -108,6 +122,6 @@ export async function completeConnectCeremony(params) {
     return { status: ResponseStatus.ERROR, message: data?.message || 'Failed to complete connect ceremony' };
   } catch (error) {
     console.error('Network error completing connect ceremony:', error);
-    return { status: ResponseStatus.ERROR, message: error.message || 'Failed to complete connect ceremony' };
+    return approvalRefusal(error, 'Failed to complete connect ceremony');
   }
 }

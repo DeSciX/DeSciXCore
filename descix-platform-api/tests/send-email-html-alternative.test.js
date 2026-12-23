@@ -4,35 +4,22 @@
  * multipart/alternative (text part = the plain body, html part = the given html). The
  * plain path is UNCHANGED for every existing caller (same single-part text/plain message).
  *
- * The Gmail transport and the config are mocked; nothing is sent.
+ * The SES transport and the config are mocked; nothing is sent.
  *
  * Run (from descix-platform-api/): node --test --experimental-test-module-mocks tests/send-email-html-alternative.test.js
  */
 import { test, mock, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { MAIL_FIXTURE_CONFIG, sesNamedExports, readable } from './helpers/ses-fake.js';
 
 const sent = [];
 
-mock.module('googleapis', {
-    namedExports: {
-        google: {
-            auth: { JWT: class { constructor(opts) { this.opts = opts; } } },
-            gmail: () => ({
-                users: { messages: { send: async ({ requestBody }) => {
-                    sent.push(Buffer.from(requestBody.raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-                    return { data: { id: `fixture-msg-${sent.length}` } }; // Gmail's answer carries the message id
-                } } }
-            })
-        }
-    }
-});
+mock.module('@aws-sdk/client-sesv2', { namedExports: sesNamedExports(sent) });
 
 mock.module('@descix/cloud-core', {
     namedExports: {
         getCloudConfig: () => ({
-            DESCIX_ROUTER_COMMUNITY_MANAGER: 'router@fixture.invalid',
-            GMAIL_SENDER_EMAIL: 'reply@fixture.invalid',
-            GOOGLE_APPLICATION_CREDENTIALS: { client_email: 'sa@fixture.invalid', private_key: 'fixture' },
+            ...MAIL_FIXTURE_CONFIG,
             DESCIX_ADMIN_GROUP: null
         })
     }
@@ -47,7 +34,7 @@ test('the plain path is UNCHANGED: single-part text/plain, no multipart artifact
     sent.length = 0;
     await email.sendEmail('to@fixture.invalid', 'Plain subject', 'plain body text');
     assert.equal(sent.length, 1);
-    const msg = sent[0];
+    const msg = readable(sent[0]);
     assert.match(msg, /Content-Type: text\/plain; charset="UTF-8"/);
     assert.ok(!/multipart\/alternative/.test(msg), 'no multipart wrapper on the plain path');
     assert.ok(!/boundary/.test(msg), 'no boundary on the plain path');
@@ -59,7 +46,7 @@ test('{ html } builds multipart/alternative carrying BOTH parts, headers intact'
     await email.sendEmail('to@fixture.invalid', 'Rich subject', 'text alternative', null,
         { html: '<p>Hello <b>rich</b> world</p>' });
     assert.equal(sent.length, 1);
-    const msg = sent[0];
+    const msg = readable(sent[0]);
     assert.match(msg, /Content-Type: multipart\/alternative; boundary="[^"]+"/);
     const boundary = msg.match(/boundary="([^"]+)"/)[1];
     const parts = msg.split(`--${boundary}`);

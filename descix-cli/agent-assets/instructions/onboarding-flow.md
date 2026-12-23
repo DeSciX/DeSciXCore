@@ -162,6 +162,9 @@ For the app this repo holds:
 3. Present options to user with recommendations
 4. Scaffold with the matching CLI verb: `descix site init` and/or `descix microservice init`
    (there is no `templates/{type}/` to read directly — the CLI copies the right scaffold)
+   Caveat: `descix microservice init` writes the scaffold but exits 1 on its developer-credential step when the
+   login is a new one (a new login carries no wallet signature, and per-app service accounts, the replacement, are
+   not available yet). Report that to the user as it is; it is not a failure of the scaffold.
 
 ### Step 4: Validate Folder Structure
 
